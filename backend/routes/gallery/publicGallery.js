@@ -3,7 +3,7 @@ const path = require('path');
 const { prisma, Prisma } = require('../../prisma');
 const qdrant = require('../../utils/qdrant');
 const faceRecManager = require('../../utils/faceRecManager');
-const { checkPreviewToken, getDerivedThumbnail, verifyGuestAuth, isMobileAppRequest, resolveAnchorVector, validateCircleSession } = require('./galleryCommon');
+const { checkPreviewToken, getDerivedThumbnail, verifyGuestAuth, isMobileAppRequest, isLegacyAppVersionAtMost, resolveAnchorVector, validateCircleSession } = require('./galleryCommon');
 
 function purgeOrphanedFacesBackground(log) {
   setTimeout(() => {
@@ -796,18 +796,27 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           const vectorMatches = await qdrant.searchVectors(event.id, userVector, 100000, 0.35);
           if (vectorMatches && vectorMatches.length > 0) {
             const photoIds = vectorMatches.map(m => m.photo_id);
-            totalMatchedCount = photoIds.length;
-            // Paginate matched photos in bundle: fetch first 60 to prevent memory spikes & socket disconnects
+            const returnAllMatched = isLegacyAppVersionAtMost(req, '1.2.3');
+            const matchedWhere = {
+              id: { in: photoIds },
+              eventId: event.id,
+              ...(!isBrideOrGroom ? { isPrivate: false } : {})
+            };
+            // Legacy app versions <= 1.2.3 do not paginate MY PHOTOS, so return all matched photos;
+            // newer app releases (> 1.2.3) and web paginate from the first 60.
             const rawMatched = await prisma.photo.findMany({
-              where: { id: { in: photoIds }, eventId: event.id, ...(!isBrideOrGroom ? { isPrivate: false } : {}) },
+              where: matchedWhere,
               select: selectClause,
               orderBy: [
                 { capturedAt: { sort: 'asc', nulls: 'last' } },
                 { id: 'asc' }
               ],
-              take: 60
+              ...(returnAllMatched ? {} : { take: 60 })
             });
             matchedPhotosList = rawMatched.map(formatPhoto);
+            totalMatchedCount = (returnAllMatched || rawMatched.length < 60)
+              ? matchedPhotosList.length
+              : await prisma.photo.count({ where: matchedWhere });
           }
         } catch (_) {}
       }

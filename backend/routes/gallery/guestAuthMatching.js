@@ -15,6 +15,7 @@ const {
   getDerivedThumbnail,
   verifyGuestAuth,
   isMobileAppRequest,
+  resolveMatchedPaginationQuery,
   validateCircleSession,
 } = require('./galleryCommon');
 
@@ -630,51 +631,52 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         photoIds = fallbackPhotos.map(p => p.id);
       }
 
-      const totalMatched = photoIds.length;
-      const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
-      const limit = req.query.limit !== undefined
-        ? Math.min(120, Math.max(1, parseInt(req.query.limit, 10) || 60))
-        : (req.query.all === 'true' ? undefined : 60);
+      const { offset, limit } = resolveMatchedPaginationQuery(req);
 
       const isUniversalAdmin = Boolean(req.guest?.isUniversalAdmin || req.guest?.role === 'admin');
       const guestRole = (req.guest?.displayRole || '').toString().trim().toUpperCase();
       const isBrideOrGroom = isUniversalAdmin || ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'].includes(guestRole);
 
+      const matchedWhere = {
+        id: { in: photoIds },
+        eventId,
+        ...(!isBrideOrGroom ? { isPrivate: false } : {})
+      };
+
       const tDbStart = Date.now();
-      const photos = await prisma.photo.findMany({
-        where: {
-          id: { in: photoIds },
-          ...(!isBrideOrGroom ? { isPrivate: false } : {})
-        },
-        select: {
-          id: true,
-          r2Url: true,
-          thumbnailUrl: true,
-          filename: true,
-          originalFileSize: true,
-          tabName: true,
-          createdAt: true,
-          capturedAt: true,
-          width: true,
-          height: true,
-          isPrivate: true,
-          _count: {
+      const photos = photoIds.length > 0
+        ? await prisma.photo.findMany({
+            where: matchedWhere,
             select: {
-              likes: true
-            }
-          },
-          likes: {
-            where: { guestId },
-            select: { id: true }
-          }
-        },
-        orderBy: [
-          { capturedAt: { sort: 'asc', nulls: 'last' } },
-          { id: 'asc' }
-        ],
-        skip: offset,
-        ...(limit ? { take: limit } : {})
-      });
+              id: true,
+              r2Url: true,
+              thumbnailUrl: true,
+              filename: true,
+              originalFileSize: true,
+              tabName: true,
+              createdAt: true,
+              capturedAt: true,
+              width: true,
+              height: true,
+              isPrivate: true,
+              _count: {
+                select: {
+                  likes: true
+                }
+              },
+              likes: {
+                where: { guestId },
+                select: { id: true }
+              }
+            },
+            orderBy: [
+              { capturedAt: { sort: 'asc', nulls: 'last' } },
+              { id: 'asc' }
+            ],
+            skip: offset,
+            ...(limit ? { take: limit } : {})
+          })
+        : [];
       dbMs = Date.now() - tDbStart;
 
       const mappedPhotos = photos.map(p => ({
@@ -693,6 +695,10 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         isPrivate: isBrideOrGroom ? (p.isPrivate || false) : undefined
       }));
 
+      const totalMatched = (!limit && offset === 0) || (limit && offset === 0 && mappedPhotos.length < limit)
+        ? mappedPhotos.length
+        : (photoIds.length > 0 ? await prisma.photo.count({ where: matchedWhere }) : 0);
+
       try {
         await prisma.guest.update({
           where: { id: guestId },
@@ -708,7 +714,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       return {
         photos: mappedPhotos,
         total: totalMatched,
-        hasMore: (offset + mappedPhotos.length) < totalMatched,
+        hasMore: limit ? (offset + mappedPhotos.length) < totalMatched : false,
         offset,
         limit: limit || mappedPhotos.length
       };
@@ -798,10 +804,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       }
 
       const totalMatched = photoIds.length;
-      const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
-      const limit = req.query.limit !== undefined
-        ? Math.min(120, Math.max(1, parseInt(req.query.limit, 10) || 60))
-        : (req.query.all === 'true' ? undefined : 60);
+      const { offset, limit } = resolveMatchedPaginationQuery(req);
 
       const photos = await prisma.photo.findMany({
         where: { id: { in: photoIds } },
@@ -850,7 +853,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       return {
         photos: mappedPhotos,
         total: totalMatched,
-        hasMore: (offset + mappedPhotos.length) < totalMatched,
+        hasMore: limit ? (offset + mappedPhotos.length) < totalMatched : false,
         offset,
         limit: limit || mappedPhotos.length
       };

@@ -102,6 +102,57 @@ function isMobileAppRequest(req) {
   return ua.includes('okhttp') || ua.includes('cfnetwork') || ua.includes('expo') || ua.includes('mycircle') || ua.includes('darwin') || ua.includes('reactnative') || !ua.includes('mozilla');
 }
 
+function compareSemver(a, b) {
+  const cleanA = String(a || '').split('-')[0].trim();
+  const cleanB = String(b || '').split('-')[0].trim();
+  if (!cleanA || !cleanB) return 0;
+
+  const partsA = cleanA.split('.').map(n => parseInt(n, 10));
+  const partsB = cleanB.split('.').map(n => parseInt(n, 10));
+  if (partsA.some(Number.isNaN) || partsB.some(Number.isNaN)) return 0;
+
+  const len = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < len; i++) {
+    const numA = partsA[i] ?? 0;
+    const numB = partsB[i] ?? 0;
+    if (numA < numB) return -1;
+    if (numA > numB) return 1;
+  }
+  return 0;
+}
+
+/**
+ * Returns true when an app request explicitly identifies a version <= maxVersion
+ * (e.g. <= '1.2.3'), allowing legacy mobile builds without MY PHOTOS pagination
+ * to receive all matched photos in one payload without affecting web or >= 1.2.4.
+ */
+function isLegacyAppVersionAtMost(req, maxVersion = '1.2.3') {
+  const rawVer = req?.headers?.['x-app-version'] || req?.headers?.['x-client-version'];
+  if (!rawVer || typeof rawVer !== 'string') return false;
+  const trimmed = rawVer.trim();
+  if (!trimmed || !/^\d+(\.\d+)*(-.*)?$/.test(trimmed)) return false;
+  return compareSemver(trimmed, maxVersion) <= 0;
+}
+
+/**
+ * Resolves offset/limit for matched-photo endpoints:
+ * - Explicit `limit` query param always paginates (clamped 1..120).
+ * - Legacy app builds <= 1.2.3 calling without `limit`/`offset` get all items (`limit: undefined`).
+ * - Web browsers and >= 1.2.4 default to 60 per page.
+ */
+function resolveMatchedPaginationQuery(req) {
+  const query = req?.query || {};
+  const isLegacyUnpaginatedClient =
+    query.limit === undefined &&
+    query.offset === undefined &&
+    isLegacyAppVersionAtMost(req, '1.2.3');
+  const offset = Math.max(0, parseInt(query.offset, 10) || 0);
+  const limit = query.limit !== undefined
+    ? Math.min(120, Math.max(1, parseInt(query.limit, 10) || 60))
+    : ((query.all === 'true' || isLegacyUnpaginatedClient) ? undefined : 60);
+  return { offset, limit };
+}
+
 const guestAnchors = {};
 
 const checkUserSelfie = async (userId, guestId) => {
@@ -257,6 +308,8 @@ module.exports = {
   getArchiver,
   checkPreviewToken,
   isMobileAppRequest,
+  isLegacyAppVersionAtMost,
+  resolveMatchedPaginationQuery,
   guestAnchors,
   checkUserSelfie,
   ensureUserSelfieMigrated,
