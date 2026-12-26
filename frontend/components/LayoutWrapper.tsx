@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { usePathname } from 'next/navigation'
 import Footer from '@/components/Footer'
 import SessionWatchdog from '@/components/SessionWatchdog'
+import { buildStoreLinks, detectMobileDevice, recordDeferredInvite } from '@/lib/mobileDevice'
 
 export default function LayoutWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
@@ -33,15 +34,24 @@ export default function LayoutWrapper({ children }: { children: React.ReactNode 
       return
     }
 
-    const ua = navigator.userAgent || ''
-    const isTouchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1
-    const isIOS = /iPad|iPhone|iPod/.test(ua) || isTouchMac
-    const isAndroid = /Android/i.test(ua)
+    const { isMobile, platform } = detectMobileDevice()
+    if (!isMobile) return
 
-    if (isIOS) {
-      window.location.replace('https://apps.apple.com/app/id6796633077')
-    } else if (isAndroid) {
-      window.location.replace('https://play.google.com/store/apps/details?id=com.mistyvisuals.mycircle')
+    const galleryMatch = pathname?.match(/^\/([^/]+)\/gallery(?:\/|$)/)
+    const slug = galleryMatch ? decodeURIComponent(galleryMatch[1]) : undefined
+    const code = slug ? new URLSearchParams(window.location.search).get('code') : null
+
+    if (slug) {
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || ''
+      recordDeferredInvite(apiUrl, slug, code)
+    }
+
+    const { appStoreUrl, playStoreUrl } = buildStoreLinks(slug, code)
+
+    if (platform === 'ios') {
+      window.location.replace(appStoreUrl)
+    } else if (platform === 'android') {
+      window.location.replace(playStoreUrl)
     }
   }, [pathname])
 

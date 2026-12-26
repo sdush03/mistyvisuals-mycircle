@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { CameraCaptureModal } from '@/components/CameraCaptureModal'
 import { UserAvatarDropdown } from '@/components/UserAvatarDropdown'
+import { buildStoreLinks, detectMobileDevice } from '@/lib/mobileDevice'
 
 
 type Props = {
@@ -31,16 +32,10 @@ export default function GuestGalleryPhotos({ params }: Props) {
   const [devicePlatform, setDevicePlatform] = useState<'ios' | 'android' | 'other'>('other')
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const ua = navigator.userAgent || navigator.vendor || (window as any).opera || ''
-      const isTouchMac = /Macintosh/.test(ua) && (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)
-      if ((/iPad|iPhone|iPod/.test(ua) || isTouchMac) && !(window as any).MSStream) {
-        setIsMobileDevice(true)
-        setDevicePlatform('ios')
-      } else if (/android/i.test(ua)) {
-        setIsMobileDevice(true)
-        setDevicePlatform('android')
-      }
+    const { isMobile, platform } = detectMobileDevice()
+    if (isMobile) {
+      setIsMobileDevice(true)
+      setDevicePlatform(platform)
     }
   }, [])
 
@@ -936,15 +931,12 @@ export default function GuestGalleryPhotos({ params }: Props) {
 
         // If download protection is enabled, web browsers (mobile and desktop) cannot view photos
         if (eventData && eventData.allowDownloads === false && !eventData.isPreviewMode) {
-          const ua = typeof window !== 'undefined' ? (navigator.userAgent || '') : ''
-          const isTouchMac = /Macintosh/.test(ua) && (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)
-          const isIOS = /iPad|iPhone|iPod/.test(ua) || isTouchMac
-          const isAndroid = /Android/i.test(ua)
-          if (isIOS) {
-            window.location.href = 'https://apps.apple.com/app/id6796633077'
-          } else if (isAndroid) {
-            const playStoreReferrer = `slug%3D${encodeURIComponent(slug)}`
-            window.location.href = `https://play.google.com/store/apps/details?id=com.mistyvisuals.mycircle&referrer=${playStoreReferrer}`
+          const { isMobile, platform } = detectMobileDevice()
+          const { appStoreUrl, playStoreUrl } = buildStoreLinks(slug)
+          if (isMobile && platform === 'ios') {
+            window.location.href = appStoreUrl
+          } else if (isMobile && platform === 'android') {
+            window.location.href = playStoreUrl
           }
           // On desktop: do not proceed to auth check or photo loading.
           // The component will render the dedicated Desktop Mobile App Prompt Gate.
@@ -1808,9 +1800,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
 
   if (isMobileDevice || isDownloadBlocked) {
     const handleOpenAppFromGate = () => {
-      const appStoreUrl = 'https://apps.apple.com/app/id6796633077'
-      const playStoreReferrer = `slug%3D${encodeURIComponent(slug)}`
-      const androidIntentUrl = `intent://${slug}#Intent;scheme=mycircle;package=com.mistyvisuals.mycircle;S.market_referrer=${playStoreReferrer};end;`
+      const { appStoreUrl, androidIntentUrl } = buildStoreLinks(slug)
 
       if (devicePlatform === 'ios') {
         window.location.href = appStoreUrl

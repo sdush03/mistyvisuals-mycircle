@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { GuestLoginFlow } from '@/components/GuestLoginFlow'
+import { buildStoreLinks, detectMobileDevice, recordDeferredInvite } from '@/lib/mobileDevice'
 
 export default function GuestGallerySplash({ slug }: { slug: string }) {
   const router = useRouter()
@@ -23,14 +24,11 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || ''
 
   useEffect(() => {
-    // Detect mobile platform
-    const ua = typeof window !== 'undefined' ? (navigator.userAgent || navigator.vendor || (window as any).opera || '') : ''
-    const isTouchMac = /Macintosh/.test(ua) && (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1)
-    const isMobile = (/iPad|iPhone|iPod|android/i.test(ua) || isTouchMac) && !(window as any).MSStream
+    // Detect mobile platform (including "Desktop site" mode on mobile browsers)
+    const { isMobile, platform } = detectMobileDevice()
     if (isMobile) {
       setIsMobileDevice(true)
-      if (/iPad|iPhone|iPod/.test(ua) || isTouchMac) setDevicePlatform('ios')
-      else if (/android/i.test(ua)) setDevicePlatform('android')
+      setDevicePlatform(platform)
     }
 
     const searchParams = new URLSearchParams(window.location.search)
@@ -193,24 +191,13 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
     if (e) e.stopPropagation()
 
     // Record deferred invite with backend (IP + Device fingerprint)
-    try {
-      fetch(`${apiUrl}/api/gallery/public/record-invite`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slug, code: inviteCode }),
-        keepalive: true
-      }).catch(() => {})
-    } catch (_) {}
+    recordDeferredInvite(apiUrl, slug, inviteCode)
 
-    const deepLinkUrl = `mycircle://${slug}${inviteCode ? `?code=${encodeURIComponent(inviteCode)}` : ''}`
-    const appStoreUrl = 'https://apps.apple.com/app/id6796633077'
-    const playStoreReferrer = `slug%3D${encodeURIComponent(slug)}${inviteCode ? `%26code%3D${encodeURIComponent(inviteCode)}` : ''}`
-    const playStoreUrl = `https://play.google.com/store/apps/details?id=com.mistyvisuals.mycircle&referrer=${playStoreReferrer}`
+    const { appStoreUrl, androidIntentUrl } = buildStoreLinks(slug, inviteCode)
 
     if (devicePlatform === 'ios') {
       window.location.href = appStoreUrl
     } else if (devicePlatform === 'android') {
-      const androidIntentUrl = `intent://${slug}${inviteCode ? `?code=${encodeURIComponent(inviteCode)}` : ''}#Intent;scheme=mycircle;package=com.mistyvisuals.mycircle;S.market_referrer=${playStoreReferrer};end;`
       window.location.href = androidIntentUrl
     } else {
       if (event?.allowDownloads === false) {
