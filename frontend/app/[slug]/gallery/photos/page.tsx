@@ -1810,100 +1810,30 @@ export default function GuestGalleryPhotos({ params }: Props) {
   const renderPrivilegedCardControls = (p: any) => {
     if (!isBrideOrGroom) return null
     const isLocked = Boolean(p.isPrivate || p.isLocked)
-    const isToggling = Boolean(togglingPrivacyIds[p.id])
+    if (!isLocked) return null
 
     return (
-      <>
-        {isLocked && (
-          <div
-            className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1 px-2 py-1"
-            style={{
-              backgroundColor: 'rgba(15, 15, 15, 0.72)',
-              backdropFilter: 'blur(6px)',
-              WebkitBackdropFilter: 'blur(6px)',
-              color: '#f5f4f0',
-              fontFamily: "'Montserrat', system-ui, sans-serif",
-              fontSize: '0.5625rem',
-              fontWeight: 600,
-              letterSpacing: '0.12em',
-              textTransform: 'uppercase',
-              borderRadius: '2px',
-            }}
-          >
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-            </svg>
-            <span>Locked</span>
-          </div>
-        )}
-
-        <div
-          className={`absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5 transition-opacity ${
-            isLocked ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
-          }`}
-        >
-          <button
-            type="button"
-            disabled={isToggling}
-            aria-label={isLocked ? 'Unlock photo' : 'Lock photo'}
-            aria-pressed={isLocked}
-            onClick={(e) => {
-              e.stopPropagation()
-              handleTogglePhotoPrivacy(p)
-            }}
-            className="flex items-center justify-center rounded-[2px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            style={{
-              minWidth: '28px',
-              minHeight: '28px',
-              backgroundColor: isLocked ? 'rgba(28, 26, 24, 0.85)' : 'rgba(15, 15, 15, 0.65)',
-              backdropFilter: 'blur(6px)',
-              WebkitBackdropFilter: 'blur(6px)',
-              border: '1px solid rgba(255, 255, 255, 0.22)',
-              color: isLocked ? '#fbbf24' : '#ffffff',
-              opacity: isToggling ? 0.55 : 1,
-            }}
-          >
-            {isLocked ? (
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-            ) : (
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 9.9-1" />
-              </svg>
-            )}
-          </button>
-
-          <button
-            type="button"
-            aria-label="Delete photo"
-            onClick={(e) => {
-              e.stopPropagation()
-              openDeleteConfirm(p)
-            }}
-            className="flex items-center justify-center rounded-[2px] cursor-pointer text-white hover:text-rose-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            style={{
-              minWidth: '28px',
-              minHeight: '28px',
-              backgroundColor: 'rgba(15, 15, 15, 0.65)',
-              backdropFilter: 'blur(6px)',
-              WebkitBackdropFilter: 'blur(6px)',
-              border: '1px solid rgba(255, 255, 255, 0.22)',
-            }}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <polyline points="3 6 5 6 21 6" />
-              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-              <path d="M10 11v6" />
-              <path d="M14 11v6" />
-              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-            </svg>
-          </button>
-        </div>
-      </>
+      <div
+        className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1 px-2 py-1"
+        style={{
+          backgroundColor: 'rgba(15, 15, 15, 0.72)',
+          backdropFilter: 'blur(6px)',
+          WebkitBackdropFilter: 'blur(6px)',
+          color: '#f5f4f0',
+          fontFamily: "'Montserrat', system-ui, sans-serif",
+          fontSize: '0.5625rem',
+          fontWeight: 600,
+          letterSpacing: '0.12em',
+          textTransform: 'uppercase',
+          borderRadius: '2px',
+        }}
+      >
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+        <span>Locked</span>
+      </div>
     )
   }
 

@@ -275,7 +275,14 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       const totalAllCount = await prisma.photo.count({
         where: {
           eventId: event.id,
-          isPrivate: false
+          ...(!reqIsBrideOrGroom ? { isPrivate: false } : {}),
+          NOT: [
+            { tabName: { equals: 'Cinema', mode: 'insensitive' } },
+            { filename: { endsWith: '.mp4' } },
+            { filename: { endsWith: '.mov' } },
+            { filename: { endsWith: '.m4v' } },
+            { filename: { endsWith: '.webm' } }
+          ]
         }
       });
       tabCounts['ALL'] = totalAllCount;
@@ -702,7 +709,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       const totalAllCount = await prisma.photo.count({
         where: {
           ...whereClause,
-          isPrivate: false // All should count everything except locked!
+          ...(!isBrideOrGroom ? { isPrivate: false } : {})
         }
       });
       if (hasFullAccess) {

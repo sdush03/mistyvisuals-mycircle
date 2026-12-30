@@ -1,7 +1,22 @@
 import './globals.css'
 import type { Metadata } from 'next'
+import { Bodoni_Moda, Jost } from 'next/font/google'
 import ScrollRestoration from '@/components/ScrollRestoration'
 import LayoutWrapper from '@/components/LayoutWrapper'
+
+const bodoniModa = Bodoni_Moda({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-bodoni',
+  display: 'swap',
+})
+
+const jost = Jost({
+  subsets: ['latin'],
+  weight: ['300', '400', '500', '600'],
+  variable: '--font-jost',
+  display: 'swap',
+})
 
 export const metadata: Metadata = {
   title: 'Misty Visuals My Circle',
@@ -30,7 +45,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" style={{ colorScheme: 'light' }}>
+    <html lang="en" className={`${bodoniModa.variable} ${jost.variable}`} style={{ colorScheme: 'light' }}>
       <body className="bg-[var(--background)] text-[var(--foreground)]">
         <ScrollRestoration />
         <LayoutWrapper>
