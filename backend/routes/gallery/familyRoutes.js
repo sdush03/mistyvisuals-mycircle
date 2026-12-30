@@ -51,29 +51,40 @@ module.exports = async function familyRoutes(fastify, opts) {
     CREATE INDEX IF NOT EXISTS idx_circle_sessions_active ON circle_user_sessions (user_id, client_kind) WHERE logout_at IS NULL;
   `).catch(() => {});
 
-  // Verify OAuth (Google/Apple/Facebook/Phone) token globally for Family Dashboard
+  // Verify OAuth (Google/Apple) or env-configured reviewer email/password for Family Dashboard
   fastify.post('/api/gallery/family/auth', { preHandler: familyAuthRateLimiter }, async (req, reply) => {
-    const { token, provider = 'google', email: inputEmail, name: inputName, phoneNumber, appleUserId } = req.body;
-    if (!token && !phoneNumber) return reply.code(400).send({ error: 'Token or Phone Number is required' });
+    const { token, provider = 'google', email: inputEmail, name: inputName, phoneNumber, appleUserId, password: inputPassword } = req.body || {};
+    if (!provider) return reply.code(400).send({ error: 'Provider is required' });
+    if (provider !== 'email' && !token) return reply.code(400).send({ error: 'Token is required' });
+
+    const safeEqual = (a, b) => {
+      const bufA = Buffer.from(String(a));
+      const bufB = Buffer.from(String(b));
+      if (bufA.length !== bufB.length) return false;
+      return crypto.timingSafeEqual(bufA, bufB);
+    };
 
     try {
-      let verifiedEmail = inputEmail || null;
+      let verifiedEmail = null;
       let verifiedName = inputName || 'Misty Guest';
-      let providerId = token || phoneNumber;
+      let providerId = null;
 
       if (provider === 'google') {
         const isDev = process.env.NODE_ENV === 'development';
         if (isDev && token && token.startsWith('google_auth_')) {
-          verifiedEmail = inputEmail || token.replace('google_auth_', '');
+          verifiedEmail = (inputEmail || token.replace('google_auth_', '')).trim().toLowerCase();
           verifiedName = inputName || 'Google User';
           providerId = verifiedEmail;
         } else {
-          const verifyResponse = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${token}`);
+          const verifyResponse = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`);
           if (!verifyResponse.ok) {
             return reply.code(400).send({ error: 'Invalid Google token' });
           }
           const ticket = await verifyResponse.json();
-          verifiedEmail = ticket.email;
+          if (!ticket.email || ticket.email_verified === 'false') {
+            return reply.code(400).send({ error: 'Google account email is not verified' });
+          }
+          verifiedEmail = ticket.email.trim().toLowerCase();
           verifiedName = ticket.name || ticket.given_name || verifiedName;
           providerId = ticket.sub;
         }
@@ -89,16 +100,27 @@ module.exports = async function familyRoutes(fastify, opts) {
           return reply.code(400).send({ error: 'Apple user ID mismatch' });
         }
 
-        verifiedEmail = appleClaims.email || inputEmail || `apple_${stableId}@privaterelay.appleid.com`;
+        verifiedEmail = (appleClaims.email || inputEmail || `apple_${stableId}@privaterelay.appleid.com`).trim().toLowerCase();
         verifiedName = inputName || 'Apple User';
         providerId = stableId;
-      } else if (provider === 'facebook') {
-        verifiedEmail = inputEmail || `fb_${Date.now()}@facebook.com`;
-        verifiedName = inputName || 'Facebook User';
-      } else if (provider === 'phone') {
-        const phoneFormatted = phoneNumber || token;
-        verifiedEmail = `${phoneFormatted.replace(/[^0-9]/g, '')}@phone.mistyvisuals.com`;
-        verifiedName = inputName || `User ${phoneFormatted.slice(-4)}`;
+      } else if (provider === 'email') {
+        const allowedEmail = (process.env.REVIEWER_EMAIL || '').trim().toLowerCase();
+        const allowedPassword = process.env.REVIEWER_PASSWORD || '';
+        const cleanEmail = String(inputEmail || '').trim().toLowerCase();
+        const cleanPassword = String(inputPassword || '');
+
+        if (!allowedEmail || !allowedPassword) {
+          return reply.code(403).send({ error: 'Email sign-in is disabled. Please continue with Google or Apple.' });
+        }
+        if (!cleanEmail || !cleanPassword || !safeEqual(cleanEmail, allowedEmail) || !safeEqual(cleanPassword, allowedPassword)) {
+          return reply.code(401).send({ error: 'Invalid email or password' });
+        }
+
+        verifiedEmail = allowedEmail;
+        verifiedName = 'App Reviewer';
+        providerId = `reviewer_${allowedEmail}`;
+      } else {
+        return reply.code(400).send({ error: 'Unsupported authentication provider' });
       }
 
       let user = null;
@@ -113,19 +135,20 @@ module.exports = async function familyRoutes(fastify, opts) {
       if (!user && verifiedEmail) {
         user = await prisma.circleUser.findUnique({ where: { email: verifiedEmail } });
 
-        // If found by email but Apple user ID not yet stored, save it now
-        // so future logins (when email is null) can find this user by providerId
-        if (user && provider === 'apple' && appleUserId && user.providerId !== appleUserId) {
-          await prisma.circleUser.update({
-            where: { id: user.id },
-            data: { providerId: appleUserId }
-          });
+        // Link existing accounts (e.g. legacy unverified 'email' rows) to verified OAuth provider
+        if (user) {
+          if (provider === 'apple' && appleUserId && user.providerId !== appleUserId) {
+            user = await prisma.circleUser.update({
+              where: { id: user.id },
+              data: { provider: 'apple', providerId: appleUserId }
+            });
+          } else if (provider === 'google' && (user.provider !== 'google' || (providerId && user.providerId !== providerId))) {
+            user = await prisma.circleUser.update({
+              where: { id: user.id },
+              data: { provider: 'google', providerId: providerId || user.providerId }
+            });
+          }
         }
-      }
-
-      // Step 3: Fall back to phone number lookup
-      if (!user && phoneNumber) {
-        user = await prisma.circleUser.findFirst({ where: { phoneNumber } });
       }
 
       if (!user) {
@@ -133,7 +156,7 @@ module.exports = async function familyRoutes(fastify, opts) {
           data: {
             email: verifiedEmail,
             name: verifiedName,
-            phoneNumber: phoneNumber || (provider === 'phone' ? (phoneNumber || token) : null),
+            phoneNumber: null,
             provider: provider,
             providerId: providerId || 'global'
           }
