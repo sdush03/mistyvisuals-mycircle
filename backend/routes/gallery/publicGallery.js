@@ -3,7 +3,17 @@ const path = require('path');
 const { prisma, Prisma } = require('../../prisma');
 const qdrant = require('../../utils/qdrant');
 const faceRecManager = require('../../utils/faceRecManager');
-const { checkPreviewToken, getDerivedThumbnail, verifyGuestAuth, isMobileAppRequest, isLegacyAppVersionAtMost, resolveAnchorVector, validateCircleSession } = require('./galleryCommon');
+const {
+  checkPreviewToken,
+  getDerivedThumbnail,
+  verifyGuestAuth,
+  isMobileAppRequest,
+  isLegacyAppVersionAtMost,
+  resolveAnchorVector,
+  validateCircleSession,
+  checkIsUniversalAdmin,
+  resolveGalleryAccessContext,
+} = require('./galleryCommon');
 
 function purgeOrphanedFacesBackground(log) {
   setTimeout(() => {
@@ -203,11 +213,33 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       delete event.partialCode;
       event.isPreviewMode = !!isPreview;
 
+      let reqIsUniversalAdmin = false;
+      let reqIsBrideOrGroom = false;
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        try {
+          const decoded = fastify.jwt.verify(authHeader.split(' ')[1]);
+          let reqGuest = null;
+          if (decoded.guestId) {
+            reqGuest = await prisma.guest.findFirst({ where: { id: decoded.guestId, eventId: event.id } }).catch(() => null);
+          } else if (decoded.email) {
+            reqGuest = await prisma.guest.findFirst({ where: { email: decoded.email.trim().toLowerCase(), eventId: event.id } }).catch(() => null);
+          }
+          const access = await resolveGalleryAccessContext({ eventId: event.id, decoded, guest: reqGuest });
+          reqIsUniversalAdmin = access.isUniversalAdmin;
+          reqIsBrideOrGroom = access.isBrideOrGroom;
+        } catch (_) {}
+      }
+      event.isAdminAccess = reqIsUniversalAdmin;
+      event.isUniversalAdmin = reqIsUniversalAdmin;
+      event.isBrideOrGroom = reqIsBrideOrGroom;
+
       const activePhotoTabs = await prisma.photo.groupBy({
         by: ['tabName'],
         where: { 
           eventId: event.id, 
-          tabName: { not: null } 
+          tabName: { not: null },
+          ...(!reqIsBrideOrGroom ? { isPrivate: false } : {})
         },
         _count: {
           _all: true
@@ -227,6 +259,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       const highlightsCount = await prisma.photo.count({
         where: {
           eventId: event.id,
+          ...(!reqIsBrideOrGroom ? { isPrivate: false } : {}),
           OR: [
             { tabName: { equals: 'Highlights', mode: 'insensitive' } },
             { exif: { path: ['isHighlight'], equals: true } }
@@ -239,8 +272,23 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         activeTabNames.push('HIGHLIGHTS');
       }
 
-      const totalAllCount = await prisma.photo.count({ where: { eventId: event.id } });
+      const totalAllCount = await prisma.photo.count({
+        where: {
+          eventId: event.id,
+          isPrivate: false
+        }
+      });
       tabCounts['ALL'] = totalAllCount;
+
+      if (reqIsBrideOrGroom) {
+        const lockedCount = await prisma.photo.count({
+          where: { eventId: event.id, isPrivate: true }
+        });
+        if (lockedCount > 0) {
+          tabCounts['LOCKED'] = lockedCount;
+          tabCounts['LOCKED 🔐'] = lockedCount;
+        }
+      }
 
       event.tabs = (event.tabs || []).filter(tab => typeof tab === 'string' && activeTabNames.includes(tab.trim().toUpperCase()));
       if (highlightsCount > 0 && !event.tabs.some(t => t.toLowerCase() === 'highlights')) {
@@ -291,7 +339,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           try {
             const rawToken = authHeader.split(' ')[1];
             const decoded = fastify.jwt.verify(rawToken);
-            if (decoded.role === 'admin' || (decoded.roles && decoded.roles.includes('admin'))) {
+            if (await checkIsUniversalAdmin({ decoded })) {
               isAdmin = true;
             }
           } catch (_) {}
@@ -880,7 +928,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           try {
             const token = authHeader.split(' ')[1];
             const decoded = fastify.jwt.verify(token);
-            if (decoded.role === 'admin' || (decoded.roles && decoded.roles.includes('admin'))) {
+            if (await checkIsUniversalAdmin({ decoded })) {
               isAdmin = true;
             }
           } catch (_) {}
@@ -1271,7 +1319,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           try {
             const token = authHeader.split(' ')[1];
             const decoded = fastify.jwt.verify(token);
-            if (decoded.role === 'admin' || (decoded.roles && decoded.roles.includes('admin'))) {
+            if (await checkIsUniversalAdmin({ decoded })) {
               isAdmin = true;
             }
           } catch (_) {}
@@ -1557,12 +1605,14 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         return reply.code(404).send({ error: 'Gallery not found' });
       }
 
-      if (event.allowDownloads === false && !req.guest?.isPreviewMode && !isMobileAppRequest(req)) {
+      if (event.allowDownloads === false && !req.guest?.isPreviewMode && !req.guest?.isUniversalAdmin && !isMobileAppRequest(req)) {
         return reply.code(403).send({
           error: 'This gallery has download protection enabled and can only be viewed in the Misty Visuals mobile app.',
           code: 'APP_ONLY_GALLERY'
         });
       }
+
+      const isBrideOrGroom = Boolean(req.guest?.isBrideOrGroom || req.guest?.isUniversalAdmin);
 
       const likes = await prisma.photoLike.findMany({
         where: { guestId },
@@ -1579,6 +1629,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               capturedAt: true,
               width: true,
               height: true,
+              isPrivate: true,
               _count: {
                 select: {
                   likes: true
@@ -1589,7 +1640,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         }
       });
 
-      const validLikes = likes.filter(like => like.photo);
+      const validLikes = likes.filter(like => like.photo && (isBrideOrGroom || !like.photo.isPrivate));
       const mappedPhotos = validLikes.map(like => {
         const p = like.photo;
         return {
@@ -1604,7 +1655,9 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           width: p.width,
           height: p.height,
           likeCount: p._count?.likes || 0,
-          isLiked: true
+          isLiked: true,
+          isPrivate: isBrideOrGroom ? (p.isPrivate || false) : undefined,
+          isLocked: isBrideOrGroom ? (p.isPrivate || false) : undefined
         };
       });
 

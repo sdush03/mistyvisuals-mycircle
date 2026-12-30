@@ -342,6 +342,13 @@ export default function GuestGalleryPhotos({ params }: Props) {
   const [viewMode, setViewMode] = useState<'matched' | 'all' | 'favorites'>('all')
   const [favoritesList, setFavoritesList] = useState<any[]>([])
   const [loadingFavorites, setLoadingFavorites] = useState(false)
+  // Privileged (Bride / Groom / Universal Admin) states
+  const [togglingPrivacyIds, setTogglingPrivacyIds] = useState<Record<number, boolean>>({})
+  const [photoToDelete, setPhotoToDelete] = useState<any | null>(null)
+  const [deletingPhoto, setDeletingPhoto] = useState(false)
+  const [deletePhotoError, setDeletePhotoError] = useState('')
+  const deleteDialogRef = useRef<HTMLDialogElement | null>(null)
+  const canBypassAppOnlyRef = useRef(false)
   // Per-tab photo cache: tabKey -> { photos[], offset, hasMore }
   const [tabCache, setTabCache] = useState<Record<string, { photos: any[], offset: number, hasMore: boolean }>>({})
   const [loadingMore, setLoadingMore] = useState(false)
@@ -565,7 +572,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
   }, [slug, apiUrl])
 
   const loadFavoritesList = useCallback(async () => {
-    if (event && event.allowDownloads === false && !event.isPreviewMode) {
+    if (event && event.allowDownloads === false && !event.isPreviewMode && !canBypassAppOnlyRef.current) {
       setLoadingFavorites(false)
       return
     }
@@ -895,16 +902,35 @@ export default function GuestGalleryPhotos({ params }: Props) {
     return columns
   }
 
+  const resolvedDisplayRole = String(guest?.displayRole || '').trim().toUpperCase()
+  const isUniversalAdmin = Boolean(
+    guest?.isUniversalAdmin ||
+    event?.isAdminAccess ||
+    event?.isUniversalAdmin ||
+    resolvedDisplayRole === 'ADMIN' ||
+    resolvedDisplayRole === 'UNIVERSAL_ADMIN'
+  )
+  const isBrideOrGroom = Boolean(
+    isUniversalAdmin ||
+    guest?.isBrideOrGroom ||
+    event?.isBrideOrGroom ||
+    ['BRIDE', 'GROOM', 'COUPLE'].includes(resolvedDisplayRole)
+  )
+
+  useEffect(() => {
+    canBypassAppOnlyRef.current = Boolean(isUniversalAdmin || event?.isPreviewMode)
+  }, [isUniversalAdmin, event?.isPreviewMode])
+
   // Derive available tabs directly from event.tabs (no need to scan loaded photos).
   // Hide tabs that have no photos yet only if they've been attempted (hasMore=false, photos=[]).
   // If guest is not full access, only show Highlights.
   const allPhotosTabs = useMemo(() => {
     let tabs: string[] = (event?.tabs || []).filter((t: any) => typeof t === 'string' && t.trim().length > 0)
-    if (guest && !guest.hasFullAccess) {
+    if (guest && !guest.hasFullAccess && !isBrideOrGroom) {
       tabs = tabs.filter((t: string) => t.toLowerCase() === 'highlights')
     }
     return tabs
-  }, [event, guest])
+  }, [event, guest, isBrideOrGroom])
 
   useEffect(() => {
     // 0. Validate global session immediately if present
@@ -919,8 +945,14 @@ export default function GuestGalleryPhotos({ params }: Props) {
       }).catch(() => {})
     }
 
-    // 1. Fetch public event details first
-    fetch(`${apiUrl}/api/gallery/public/events/${slug}`)
+    const token = typeof window !== 'undefined' ? localStorage.getItem(`mv_gallery_token_${slug}`) : null
+    const savedGuest = typeof window !== 'undefined' ? localStorage.getItem(`mv_gallery_guest_${slug}`) : null
+    const authHeaderToken = token || circleToken
+
+    // 1. Fetch public event details first (send auth header if present so Universal Admin / Couple status is returned)
+    fetch(`${apiUrl}/api/gallery/public/events/${slug}`, {
+      headers: authHeaderToken ? { Authorization: `Bearer ${authHeaderToken}` } : undefined
+    })
       .then(res => {
         if (!res.ok) throw new Error('Gallery not found')
         return res.json()
@@ -929,8 +961,25 @@ export default function GuestGalleryPhotos({ params }: Props) {
         setEvent(eventData)
         setLoadingEvent(false)
 
-        // If download protection is enabled, web browsers (mobile and desktop) cannot view photos
-        if (eventData && eventData.allowDownloads === false && !eventData.isPreviewMode) {
+        let parsedGuest: any = null
+        if (savedGuest) {
+          try {
+            parsedGuest = JSON.parse(savedGuest)
+          } catch (_) {
+            parsedGuest = null
+          }
+        }
+
+        const initialIsAdmin = Boolean(
+          parsedGuest?.isUniversalAdmin ||
+          eventData?.isAdminAccess ||
+          eventData?.isUniversalAdmin ||
+          ['ADMIN', 'UNIVERSAL_ADMIN'].includes(String(parsedGuest?.displayRole || '').trim().toUpperCase())
+        )
+        canBypassAppOnlyRef.current = Boolean(initialIsAdmin || eventData?.isPreviewMode)
+
+        // If download protection is enabled, non-admin web browsers cannot view photos
+        if (eventData && eventData.allowDownloads === false && !eventData.isPreviewMode && !initialIsAdmin) {
           const { isMobile, platform } = detectMobileDevice()
           const { appStoreUrl, playStoreUrl } = buildStoreLinks(slug)
           if (isMobile && platform === 'ios') {
@@ -938,24 +987,11 @@ export default function GuestGalleryPhotos({ params }: Props) {
           } else if (isMobile && platform === 'android') {
             window.location.href = playStoreUrl
           }
-          // On desktop: do not proceed to auth check or photo loading.
-          // The component will render the dedicated Desktop Mobile App Prompt Gate.
           return
         }
 
-        // 2. If downloads are allowed, proceed with normal guest auth & photo loading
-        const token = localStorage.getItem(`mv_gallery_token_${slug}`)
-        const savedGuest = localStorage.getItem(`mv_gallery_guest_${slug}`)
-        
-        if (!token || !savedGuest) {
-          router.push(`/${slug}/gallery`)
-          return
-        }
-
-        let parsedGuest: any
-        try {
-          parsedGuest = JSON.parse(savedGuest)
-        } catch (_) {
+        // 2. Proceed with guest auth & photo loading
+        if (!token || !parsedGuest) {
           router.push(`/${slug}/gallery`)
           return
         }
@@ -976,6 +1012,14 @@ export default function GuestGalleryPhotos({ params }: Props) {
         }
         if (!parsedGuest.selfieGuestId && (circleProfile?.selfieGuestId || circleProfile?.id)) {
           parsedGuest.selfieGuestId = circleProfile.selfieGuestId || circleProfile.id
+        }
+        if (initialIsAdmin) {
+          parsedGuest.isUniversalAdmin = true
+          parsedGuest.isBrideOrGroom = true
+          parsedGuest.hasFullAccess = true
+          if (!parsedGuest.displayRole || parsedGuest.displayRole === 'GUEST') {
+            parsedGuest.displayRole = 'ADMIN'
+          }
         }
 
         const hasSelfie = Boolean(
@@ -1000,7 +1044,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
           fetchAuthenticatedSelfie(parsedGuest.selfieGuestId || parsedGuest.id)
         }
 
-        if (!parsedGuest.phoneNumber || !hasSelfie) {
+        if (!initialIsAdmin && (!parsedGuest.phoneNumber || !hasSelfie)) {
           console.warn('Guest missing phone or selfie, redirecting to splash')
           router.push(`/${slug}/gallery`)
           return
@@ -1009,7 +1053,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
         // Auto-upgrade if they landed directly with a code query parameter
         const searchParams = new URLSearchParams(window.location.search)
         const code = searchParams.get('code')
-        const isUpgradingWithCode = Boolean(code && !parsedGuest.hasFullAccess)
+        const isUpgradingWithCode = Boolean(code && !parsedGuest.hasFullAccess && !initialIsAdmin)
 
         if (isUpgradingWithCode) {
           fetch(`${apiUrl}/api/gallery/public/events/${slug}/upgrade`, {
@@ -1028,7 +1072,10 @@ export default function GuestGalleryPhotos({ params }: Props) {
               localStorage.setItem(`mv_gallery_token_${slug}`, upgradeData.token)
               const updatedGuest = {
                 ...parsedGuest,
-                hasFullAccess: true
+                hasFullAccess: true,
+                displayRole: upgradeData.guest?.displayRole ?? parsedGuest.displayRole,
+                isUniversalAdmin: upgradeData.guest?.isUniversalAdmin ?? parsedGuest.isUniversalAdmin,
+                isBrideOrGroom: upgradeData.guest?.isBrideOrGroom ?? parsedGuest.isBrideOrGroom,
               }
               localStorage.setItem(`mv_gallery_guest_${slug}`, JSON.stringify(updatedGuest))
               setGuest(updatedGuest)
@@ -1042,7 +1089,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
             })
         }
 
-        if (parsedGuest.hasFullAccess || isUpgradingWithCode) {
+        if (parsedGuest.hasFullAccess || initialIsAdmin || isUpgradingWithCode) {
           setViewMode('all')
         } else {
           setViewMode('matched')
@@ -1081,12 +1128,24 @@ export default function GuestGalleryPhotos({ params }: Props) {
                 profileData.profile.selfieUrl || 
                 parsedGuest.selfieUrl
               )
+              const syncedIsAdmin = Boolean(profileData.profile.isUniversalAdmin || initialIsAdmin)
+              const syncedRole = (profileData.profile.displayRole || parsedGuest.displayRole || (syncedIsAdmin ? 'ADMIN' : 'GUEST')).toString().trim().toUpperCase()
+              const syncedIsBrideOrGroom = Boolean(
+                syncedIsAdmin ||
+                profileData.profile.isBrideOrGroom ||
+                ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'].includes(syncedRole)
+              )
+              canBypassAppOnlyRef.current = Boolean(syncedIsAdmin || eventData?.isPreviewMode)
+
               const updatedGuest = {
                 ...parsedGuest,
                 name: profileData.profile.name || parsedGuest.name,
                 phoneNumber: profileData.profile.phoneNumber || parsedGuest.phoneNumber,
                 hasSelfie: resolvedHasSelfie,
                 hasFullAccess: profileData.profile.hasFullAccess ?? parsedGuest.hasFullAccess,
+                displayRole: syncedRole,
+                isUniversalAdmin: syncedIsAdmin,
+                isBrideOrGroom: syncedIsBrideOrGroom,
                 selfieUrl: profileData.profile.selfieUrl || parsedGuest.selfieUrl,
                 selfieGuestId: profileData.profile.selfieGuestId || parsedGuest.selfieGuestId
               }
@@ -1099,8 +1158,8 @@ export default function GuestGalleryPhotos({ params }: Props) {
                 fetchAuthenticatedSelfie(profileData.profile.selfieGuestId)
               }
 
-              // Strictly enforce incomplete profile redirect (must have both phone and selfie)
-              if (!updatedGuest.phoneNumber || !resolvedHasSelfie) {
+              // Strictly enforce incomplete profile redirect for non-admin guests
+              if (!syncedIsAdmin && (!updatedGuest.phoneNumber || !resolvedHasSelfie)) {
                 console.warn('Guest profile incomplete (missing phone or selfie), redirecting to gallery splash')
                 localStorage.removeItem(`mv_gallery_token_${slug}`)
                 localStorage.removeItem(`mv_gallery_guest_${slug}`)
@@ -1108,8 +1167,8 @@ export default function GuestGalleryPhotos({ params }: Props) {
                 return
               }
 
-              if (parsedGuest.hasFullAccess !== profileData.profile.hasFullAccess) {
-                setViewMode(profileData.profile.hasFullAccess ? 'all' : 'matched')
+              if (parsedGuest.hasFullAccess !== updatedGuest.hasFullAccess) {
+                setViewMode(updatedGuest.hasFullAccess ? 'all' : 'matched')
               }
             }
             loadFavoritesList()
@@ -1283,7 +1342,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
   // Uses refs for loadingMore and tabCache so the function identity stays stable
   // and does NOT recreate on every render — preventing the IntersectionObserver cascade loop.
   const loadAllPhotos = useCallback(async (tab: string) => {
-    if (event && event.allowDownloads === false && !event.isPreviewMode) return
+    if (event && event.allowDownloads === false && !event.isPreviewMode && !canBypassAppOnlyRef.current) return
     // Don't double-fetch — use ref (not state) to avoid recreating this callback
     if (loadingMoreRef.current) return
     const cached = tabCacheRef.current[tab]
@@ -1344,7 +1403,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
 
   // Matched photos paginated loader
   const loadMatchedPhotos = useCallback(async (targetOffset = 0) => {
-    if (event && event.allowDownloads === false && !event.isPreviewMode) {
+    if (event && event.allowDownloads === false && !event.isPreviewMode && !canBypassAppOnlyRef.current) {
       setLoadingMatched(false)
       return
     }
@@ -1544,6 +1603,310 @@ export default function GuestGalleryPhotos({ params }: Props) {
     }
   }
 
+  const handleDownloadFullGallery = () => {
+    const token = localStorage.getItem(`mv_gallery_token_${slug}`)
+    if (!token) {
+      alert('Authentication token not found. Please refresh or log in again.')
+      return
+    }
+    window.location.href = `${apiUrl}/api/gallery/public/events/${slug}/bulk-download?token=${encodeURIComponent(token)}`
+  }
+
+  const handleTogglePhotoPrivacy = async (photo: any) => {
+    if (!photo?.id || !isBrideOrGroom || togglingPrivacyIds[photo.id]) return
+    const token = localStorage.getItem(`mv_gallery_token_${slug}`)
+    if (!token) return
+
+    const nextPrivate = !Boolean(photo.isPrivate || photo.isLocked)
+    setTogglingPrivacyIds(prev => ({ ...prev, [photo.id]: true }))
+
+    try {
+      const res = await fetch(`${apiUrl}/api/gallery/public/events/${slug}/photos/${photo.id}/privacy`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ isPrivate: nextPrivate })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update photo privacy')
+      }
+
+      const patchPhoto = (item: any) =>
+        item.id === photo.id ? { ...item, isPrivate: nextPrivate, isLocked: nextPrivate } : item
+
+      if (viewMode === 'all' && activeAllTab === 'LOCKED' && !nextPrivate && activePhotoIndex !== null) {
+        const nextLockedLength = activePhotosList.filter((item: any) => item.id !== photo.id).length
+        if (nextLockedLength === 0) {
+          setActivePhotoIndex(null)
+        } else if (activePhotoIndex >= nextLockedLength) {
+          setActivePhotoIndex(nextLockedLength - 1)
+        }
+      }
+
+      setTabCache(prev => {
+        const updated: typeof prev = {}
+        for (const tabKey of Object.keys(prev)) {
+          if (tabKey === 'LOCKED') {
+            const currentLocked = prev[tabKey]?.photos || []
+            updated[tabKey] = nextPrivate
+              ? {
+                  ...prev[tabKey],
+                  photos: currentLocked.some((item: any) => item.id === photo.id)
+                    ? currentLocked.map(patchPhoto)
+                    : [{ ...photo, isPrivate: true, isLocked: true }, ...currentLocked]
+                }
+              : {
+                  ...prev[tabKey],
+                  photos: currentLocked.filter((item: any) => item.id !== photo.id)
+                }
+          } else {
+            updated[tabKey] = {
+              ...prev[tabKey],
+              photos: (prev[tabKey]?.photos || []).map(patchPhoto)
+            }
+          }
+        }
+        return updated
+      })
+
+      setPhotos(prev => prev.map(patchPhoto))
+      setFavoritesList(prev => prev.map(patchPhoto))
+      setEvent((prev: any) => {
+        if (!prev) return prev
+        const currentLockedCount = Number(prev.tabCounts?.['LOCKED'] ?? 0)
+        const nextLockedCount = Math.max(0, currentLockedCount + (nextPrivate ? 1 : -1))
+        return {
+          ...prev,
+          tabCounts: {
+            ...(prev.tabCounts || {}),
+            LOCKED: nextLockedCount,
+            'LOCKED 🔐': nextLockedCount
+          }
+        }
+      })
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update photo privacy')
+    } finally {
+      setTogglingPrivacyIds(prev => {
+        const next = { ...prev }
+        delete next[photo.id]
+        return next
+      })
+    }
+  }
+
+  const openDeleteConfirm = (photo: any) => {
+    if (!photo?.id || !isBrideOrGroom) return
+    setDeletePhotoError('')
+    setPhotoToDelete(photo)
+  }
+
+  useEffect(() => {
+    const dialog = deleteDialogRef.current
+    if (!dialog) return
+    if (photoToDelete) {
+      if (!dialog.open) {
+        dialog.showModal()
+      }
+    } else if (dialog.open) {
+      dialog.close()
+    }
+  }, [photoToDelete])
+
+  useEffect(() => {
+    const dialog = deleteDialogRef.current
+    if (!dialog || ('closedBy' in HTMLDialogElement.prototype)) return
+    let pressedOutside = false
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect()
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+    }
+    const onDown = (e: PointerEvent) => { pressedOutside = isOutside(e) }
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e) && !deletingPhoto) {
+        dialog.close()
+      }
+      pressedOutside = false
+    }
+    dialog.addEventListener('pointerdown', onDown)
+    dialog.addEventListener('pointerup', onUp)
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown)
+      dialog.removeEventListener('pointerup', onUp)
+    }
+  }, [deletingPhoto])
+
+  const handleConfirmDeletePhoto = async () => {
+    if (!photoToDelete?.id || deletingPhoto) return
+    const token = localStorage.getItem(`mv_gallery_token_${slug}`)
+    if (!token) return
+
+    setDeletingPhoto(true)
+    setDeletePhotoError('')
+    const targetId = photoToDelete.id
+    const wasLocked = Boolean(photoToDelete.isPrivate || photoToDelete.isLocked)
+    const targetTabName = photoToDelete.tabName ? String(photoToDelete.tabName).trim().toUpperCase() : null
+
+    try {
+      const res = await fetch(`${apiUrl}/api/gallery/public/events/${slug}/photos/${targetId}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete photo')
+      }
+
+      const nextActiveLength = activePhotosList.filter((item: any) => item.id !== targetId).length
+      if (activePhotoIndex !== null) {
+        if (nextActiveLength === 0) {
+          setActivePhotoIndex(null)
+        } else if (activePhotoIndex >= nextActiveLength) {
+          setActivePhotoIndex(nextActiveLength - 1)
+        }
+      }
+
+      setTabCache(prev => {
+        const updated: typeof prev = {}
+        for (const tabKey of Object.keys(prev)) {
+          updated[tabKey] = {
+            ...prev[tabKey],
+            photos: (prev[tabKey]?.photos || []).filter((item: any) => item.id !== targetId)
+          }
+        }
+        return updated
+      })
+      setPhotos(prev => prev.filter(item => item.id !== targetId))
+      setFavoritesList(prev => prev.filter(item => item.id !== targetId))
+      setTotalPhotos(prev => Math.max(0, prev - 1))
+      setTotalMatchedPhotos(prev => (photos.some(item => item.id === targetId) ? Math.max(0, prev - 1) : prev))
+      setEvent((prev: any) => {
+        if (!prev?.tabCounts) return prev
+        const nextCounts = { ...prev.tabCounts }
+        if (typeof nextCounts['ALL'] === 'number') nextCounts['ALL'] = Math.max(0, nextCounts['ALL'] - 1)
+        if (wasLocked && typeof nextCounts['LOCKED'] === 'number') {
+          nextCounts['LOCKED'] = Math.max(0, nextCounts['LOCKED'] - 1)
+          nextCounts['LOCKED 🔐'] = nextCounts['LOCKED']
+        }
+        if (targetTabName && typeof nextCounts[targetTabName] === 'number') {
+          nextCounts[targetTabName] = Math.max(0, nextCounts[targetTabName] - 1)
+        }
+        return { ...prev, tabCounts: nextCounts }
+      })
+
+      setPhotoToDelete(null)
+    } catch (err: any) {
+      setDeletePhotoError(err?.message || 'Failed to delete photo')
+    } finally {
+      setDeletingPhoto(false)
+    }
+  }
+
+  const renderPrivilegedCardControls = (p: any) => {
+    if (!isBrideOrGroom) return null
+    const isLocked = Boolean(p.isPrivate || p.isLocked)
+    const isToggling = Boolean(togglingPrivacyIds[p.id])
+
+    return (
+      <>
+        {isLocked && (
+          <div
+            className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1 px-2 py-1"
+            style={{
+              backgroundColor: 'rgba(15, 15, 15, 0.72)',
+              backdropFilter: 'blur(6px)',
+              WebkitBackdropFilter: 'blur(6px)',
+              color: '#f5f4f0',
+              fontFamily: "'Montserrat', system-ui, sans-serif",
+              fontSize: '0.5625rem',
+              fontWeight: 600,
+              letterSpacing: '0.12em',
+              textTransform: 'uppercase',
+              borderRadius: '2px',
+            }}
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            <span>Locked</span>
+          </div>
+        )}
+
+        <div
+          className={`absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5 transition-opacity ${
+            isLocked ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+          }`}
+        >
+          <button
+            type="button"
+            disabled={isToggling}
+            aria-label={isLocked ? 'Unlock photo' : 'Lock photo'}
+            aria-pressed={isLocked}
+            onClick={(e) => {
+              e.stopPropagation()
+              handleTogglePhotoPrivacy(p)
+            }}
+            className="flex items-center justify-center rounded-[2px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            style={{
+              minWidth: '28px',
+              minHeight: '28px',
+              backgroundColor: isLocked ? 'rgba(28, 26, 24, 0.85)' : 'rgba(15, 15, 15, 0.65)',
+              backdropFilter: 'blur(6px)',
+              WebkitBackdropFilter: 'blur(6px)',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
+              color: isLocked ? '#fbbf24' : '#ffffff',
+              opacity: isToggling ? 0.55 : 1,
+            }}
+          >
+            {isLocked ? (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            ) : (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+              </svg>
+            )}
+          </button>
+
+          <button
+            type="button"
+            aria-label="Delete photo"
+            onClick={(e) => {
+              e.stopPropagation()
+              openDeleteConfirm(p)
+            }}
+            className="flex items-center justify-center rounded-[2px] cursor-pointer text-white hover:text-rose-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            style={{
+              minWidth: '28px',
+              minHeight: '28px',
+              backgroundColor: 'rgba(15, 15, 15, 0.65)',
+              backdropFilter: 'blur(6px)',
+              WebkitBackdropFilter: 'blur(6px)',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+            </svg>
+          </button>
+        </div>
+      </>
+    )
+  }
+
   const handleDownloadMyPhotos = () => {
     const token = localStorage.getItem(`mv_gallery_token_${slug}`)
     if (!token) {
@@ -1558,7 +1921,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
   }
 
   const handleDownload = async (url: string, filename: string) => {
-    if (event && event.allowDownloads === false) {
+    if (event && event.allowDownloads === false && !isUniversalAdmin) {
       alert('Downloads are disabled for this gallery.');
       return;
     }
@@ -1722,13 +2085,16 @@ export default function GuestGalleryPhotos({ params }: Props) {
       }
 
       const data = await res.json()
-      // Update local storage guest data
+        // Update local storage guest data
       const updatedGuest = {
         ...guest,
         name: data.profile.name,
         phoneNumber: data.profile.phoneNumber,
         hasSelfie: data.profile.hasSelfie,
         hasFullAccess: data.profile.hasFullAccess !== undefined ? data.profile.hasFullAccess : guest.hasFullAccess,
+        displayRole: data.profile.displayRole ?? guest.displayRole,
+        isUniversalAdmin: data.profile.isUniversalAdmin ?? guest.isUniversalAdmin,
+        isBrideOrGroom: data.profile.isBrideOrGroom ?? guest.isBrideOrGroom,
         selfieUrl: data.profile.selfieUrl || guest.selfieUrl,
         selfieGuestId: data.profile.selfieGuestId || guest.selfieGuestId
       }
@@ -1796,7 +2162,14 @@ export default function GuestGalleryPhotos({ params }: Props) {
     )
   }
 
-  const isDownloadBlocked = Boolean(event && event.allowDownloads === false && !event.isPreviewMode);
+  const isDownloadBlocked = Boolean(
+    event &&
+    event.allowDownloads === false &&
+    !event.isPreviewMode &&
+    !event.isAdminAccess &&
+    !event.isUniversalAdmin &&
+    !guest?.isUniversalAdmin
+  );
 
   if (isMobileDevice || isDownloadBlocked) {
     const handleOpenAppFromGate = () => {
@@ -2279,19 +2652,43 @@ export default function GuestGalleryPhotos({ params }: Props) {
           {(event?.title || '').replace(/'s\s+Wedding/gi, '').replace('&', '').replace(/\s+/g, ' ').trim()}
         </h1>
         
-        {event?.date && (
-          <p style={{
-            fontFamily: "'Montserrat', system-ui, sans-serif",
-            fontSize: '0.625rem',
-            fontWeight: 500,
-            letterSpacing: '0.25em',
-            textTransform: 'uppercase',
-            color: '#4a4540',
-            margin: '0',
-          }}>
-            {new Date(event.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
-          </p>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          {event?.date && (
+            <p style={{
+              fontFamily: "'Montserrat', system-ui, sans-serif",
+              fontSize: '0.625rem',
+              fontWeight: 500,
+              letterSpacing: '0.25em',
+              textTransform: 'uppercase',
+              color: '#4a4540',
+              margin: '0',
+            }}>
+              {new Date(event.date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
+            </p>
+          )}
+          {isBrideOrGroom && (
+            <span style={{
+              fontFamily: "'Montserrat', system-ui, sans-serif",
+              fontSize: '0.5625rem',
+              fontWeight: 600,
+              letterSpacing: '0.16em',
+              textTransform: 'uppercase',
+              color: '#1c1a18',
+              backgroundColor: '#f5f4f0',
+              border: '1px solid #ddd8d0',
+              padding: '0.2rem 0.55rem',
+              borderRadius: '2px',
+            }}>
+              {isUniversalAdmin
+                ? 'Admin Access'
+                : resolvedDisplayRole === 'BRIDE'
+                  ? 'Bride'
+                  : resolvedDisplayRole === 'GROOM'
+                    ? 'Groom'
+                    : 'Couple'}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Navigation Tabs */}
@@ -2299,7 +2696,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
         <div className="flex items-center justify-between w-full px-[clamp(0.75rem,3vw,2.5rem)] gap-4">
           <div id="gallery-tabs-row" className="flex gap-6 md:gap-12 justify-start overflow-x-auto whitespace-nowrap" style={{ WebkitOverflowScrolling: 'touch' }}>
           {/* ALL Tab */}
-          {guest?.hasFullAccess && (
+          {(guest?.hasFullAccess || isBrideOrGroom) && (
             <button 
               onClick={() => {
                 setViewMode('all');
@@ -2395,9 +2792,46 @@ export default function GuestGalleryPhotos({ params }: Props) {
               </button>
             )
           })}
+
+          {/* Locked Vault Tab (Bride, Groom, Couple & Universal Admin only) */}
+          {isBrideOrGroom && (() => {
+            const lockedCount = getTabCount('LOCKED') ?? (tabCache['LOCKED']?.photos?.length || null)
+            return (
+              <button
+                onClick={() => {
+                  setViewMode('all')
+                  setActiveAllTab('LOCKED')
+                  if (!tabCacheRef.current['LOCKED']?.photos?.length) {
+                    loadAllPhotos('LOCKED')
+                  }
+                }}
+                style={{
+                  background: 'none', border: 'none', cursor: 'pointer',
+                  fontFamily: "'Montserrat', system-ui, sans-serif", fontSize: '0.6875rem',
+                  letterSpacing: '0.15em', textTransform: 'uppercase',
+                  color: (viewMode === 'all' && activeAllTab === 'LOCKED') ? '#1c1a18' : '#8c867e',
+                  paddingBottom: '0.25rem',
+                  borderBottom: (viewMode === 'all' && activeAllTab === 'LOCKED') ? '1px solid #1c1a18' : '1px solid transparent',
+                  transition: 'all 0.2s',
+                  fontWeight: 400,
+                  flexShrink: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem'
+                }}
+              >
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                Locked {lockedCount !== null && lockedCount > 0 ? `(${lockedCount})` : ''}
+              </button>
+            )
+          })()}
           </div>
+          <div className="flex items-center gap-2 flex-shrink-0">
           {/* Matched Photos Download Button (only in My Photos tab) */}
-          {viewMode === 'matched' && event?.allowDownloads !== false && photos.length > 1 && (
+          {viewMode === 'matched' && (event?.allowDownloads !== false || isUniversalAdmin) && photos.length > 1 && (
             <button
               onClick={handleDownloadMyPhotos}
               style={{
@@ -2429,7 +2863,46 @@ export default function GuestGalleryPhotos({ params }: Props) {
                 e.currentTarget.style.borderColor = '#ddd8d0'
               }}
             >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              {isBrideOrGroom ? 'Download My Photos' : 'Download All'}
+            </button>
+          )}
+          {/* Full Gallery ZIP Download Button (Bride, Groom, Couple & Universal Admin only) */}
+          {isBrideOrGroom && (event?.allowDownloads !== false || isUniversalAdmin) && (totalPhotos > 0 || allPhotos.length > 0) && (
+            <button
+              onClick={handleDownloadFullGallery}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                background: 'none',
+                border: '1px solid #1c1a18',
+                borderRadius: '2px',
+                color: '#1c1a18',
+                padding: '0.5rem 1rem',
+                fontSize: '0.5625rem',
+                fontWeight: 600,
+                letterSpacing: '0.15em',
+                textTransform: 'uppercase',
+                cursor: 'pointer',
+                fontFamily: "'Montserrat', system-ui, sans-serif",
+                transition: 'all 0.2s',
+                flexShrink: 0
+              }}
+              onMouseOver={e => {
+                e.currentTarget.style.backgroundColor = '#1c1a18'
+                e.currentTarget.style.color = '#ffffff'
+              }}
+              onMouseOut={e => {
+                e.currentTarget.style.backgroundColor = 'transparent'
+                e.currentTarget.style.color = '#1c1a18'
+              }}
+            >
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
@@ -2437,6 +2910,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
               Download All
             </button>
           )}
+          </div>
 
         </div>
       </div>
@@ -2517,12 +2991,13 @@ export default function GuestGalleryPhotos({ params }: Props) {
                             </div>
                           )}
                           {/* Bottom-Right Controls (Download & Heart/Like) */}
+                          {renderPrivilegedCardControls(p)}
                           <div 
                             className="absolute bottom-3 right-3 z-10 flex items-center gap-3"
                             style={{ transition: 'all 0.2s' }}
                           >
                             {/* Download Button */}
-                            {event?.allowDownloads !== false && (
+                            {(event?.allowDownloads !== false || isUniversalAdmin) && (
                               <div 
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -2689,12 +3164,13 @@ export default function GuestGalleryPhotos({ params }: Props) {
                             </div>
                           )}
                           {/* Bottom-Right Controls (Download & Heart/Like) */}
+                          {renderPrivilegedCardControls(p)}
                           <div 
                             className="absolute bottom-3 right-3 z-10 flex items-center gap-3"
                             style={{ transition: 'all 0.2s' }}
                           >
                             {/* Download Button */}
-                            {event?.allowDownloads !== false && (
+                            {(event?.allowDownloads !== false || isUniversalAdmin) && (
                               <div 
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -2851,12 +3327,13 @@ export default function GuestGalleryPhotos({ params }: Props) {
                               </div>
                             )}
                             {/* Bottom-Right Controls (Download & Heart/Like) */}
+                            {renderPrivilegedCardControls(p)}
                             <div 
                               className="absolute bottom-3 right-3 z-10 flex items-center gap-3"
                               style={{ transition: 'all 0.2s' }}
                             >
                               {/* Download Button */}
-                              {event?.allowDownloads !== false && (
+                              {(event?.allowDownloads !== false || isUniversalAdmin) && (
                                 <div 
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -2949,12 +3426,16 @@ export default function GuestGalleryPhotos({ params }: Props) {
             ) : (
               <div className="text-center py-16">
                 <p className="font-lora text-lg text-neutral-600 mb-2">
-                  {event?.allowDownloads === false && !event?.isPreviewMode ? 'App-Only Protected Gallery' : 'No photos in this gallery yet'}
+                  {activeAllTab === 'LOCKED'
+                    ? 'No locked photos yet'
+                    : (event?.allowDownloads === false && !event?.isPreviewMode && !isUniversalAdmin ? 'App-Only Protected Gallery' : 'No photos in this gallery yet')}
                 </p>
                 <p className="font-sans text-xs text-neutral-400">
-                  {event?.allowDownloads === false && !event?.isPreviewMode
-                    ? 'This gallery can only be viewed in the Misty Visuals mobile app.'
-                    : 'Photos from this event will appear here once published.'}
+                  {activeAllTab === 'LOCKED'
+                    ? 'Use the lock button on any photo to hide it from other guests.'
+                    : (event?.allowDownloads === false && !event?.isPreviewMode && !isUniversalAdmin
+                      ? 'This gallery can only be viewed in the Misty Visuals mobile app.'
+                      : 'Photos from this event will appear here once published.')}
                 </p>
               </div>
             )}
@@ -2978,7 +3459,43 @@ export default function GuestGalleryPhotos({ params }: Props) {
           }}
           onClick={() => setActivePhotoIndex(null)}
         >
-          {/* Top bar — close (absolute positioned to give more space for image) */}
+          {/* Top bar — locked badge (left) & close (right) */}
+          {(activePhotosList[activePhotoIndex].isPrivate || activePhotosList[activePhotoIndex].isLocked) && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                zIndex: 310,
+                padding: '1.35rem 1.5rem',
+                pointerEvents: 'none',
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  background: 'rgba(255,255,255,0.08)',
+                  border: '1px solid rgba(251, 191, 36, 0.4)',
+                  color: '#fbbf24',
+                  padding: '0.35rem 0.7rem',
+                  borderRadius: '2px',
+                  fontFamily: "'Montserrat', system-ui, sans-serif",
+                  fontSize: '0.5625rem',
+                  fontWeight: 600,
+                  letterSpacing: '0.16em',
+                  textTransform: 'uppercase',
+                }}
+              >
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                Locked
+              </span>
+            </div>
+          )}
           <div
             style={{
               position: 'absolute',
@@ -3340,44 +3857,47 @@ export default function GuestGalleryPhotos({ params }: Props) {
               height: '68px',
               background: 'rgba(255,255,255,0.03)',
               borderTop: '1px solid rgba(255,255,255,0.07)',
+              overflowX: 'auto',
             }}
             onClick={e => e.stopPropagation()}
           >
             {/* Download */}
-            {event?.allowDownloads !== false && (
-              <button
-                onClick={() => {
-                  const currentPhoto = activePhotosList[activePhotoIndex];
-                  if (currentPhoto) {
-                    const photoUrl = currentPhoto.r2Url || currentPhoto.url || currentPhoto.file_url || '';
-                    handleDownload(photoUrl, currentPhoto.filename);
-                  }
-                }}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '0.55rem',
-                  padding: '0 2.25rem', height: '100%',
-                  background: 'none', border: 'none', cursor: 'pointer',
-                  color: 'rgba(255,255,255,0.45)',
-                  fontFamily: "'Montserrat', system-ui, sans-serif",
-                  fontSize: '0.5rem', letterSpacing: '0.22em', textTransform: 'uppercase', fontWeight: 600,
-                  transition: 'color 0.2s',
-                }}
-                onMouseOver={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.9)')}
-                onMouseOut={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.45)')}
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
-                </svg>
-                Download
-              </button>
+            {(event?.allowDownloads !== false || isUniversalAdmin) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const currentPhoto = activePhotosList[activePhotoIndex];
+                    if (currentPhoto) {
+                      const photoUrl = currentPhoto.r2Url || currentPhoto.url || currentPhoto.file_url || '';
+                      handleDownload(photoUrl, currentPhoto.filename);
+                    }
+                  }}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '0.55rem',
+                    padding: '0 1.5rem', height: '100%',
+                    background: 'none', border: 'none', cursor: 'pointer',
+                    color: 'rgba(255,255,255,0.45)',
+                    fontFamily: "'Montserrat', system-ui, sans-serif",
+                    fontSize: '0.5rem', letterSpacing: '0.22em', textTransform: 'uppercase', fontWeight: 600,
+                    transition: 'color 0.2s',
+                    whiteSpace: 'nowrap',
+                  }}
+                  onMouseOver={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.9)')}
+                  onMouseOut={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.45)')}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
+                  </svg>
+                  Download
+                </button>
+                <div style={{ width: '1px', height: '18px', background: 'rgba(255,255,255,0.1)', flexShrink: 0 }} />
+              </>
             )}
-
-            {/* Divider */}
-            <div style={{ width: '1px', height: '18px', background: 'rgba(255,255,255,0.1)', flexShrink: 0 }} />
 
             {/* Counter */}
             <span style={{
-              padding: '0 2.25rem',
+              padding: '0 1.5rem',
               color: 'rgba(255,255,255,0.2)',
               fontFamily: "'Montserrat', system-ui, sans-serif",
               fontSize: '0.5rem', letterSpacing: '0.28em', textTransform: 'uppercase', fontWeight: 500,
@@ -3391,15 +3911,17 @@ export default function GuestGalleryPhotos({ params }: Props) {
 
             {/* Like */}
             <button
+              type="button"
               onClick={() => toggleLikeOnPhoto(activePhotosList[activePhotoIndex].id)}
               style={{
                 display: 'flex', alignItems: 'center', gap: '0.55rem',
-                padding: '0 2.25rem', height: '100%',
+                padding: '0 1.5rem', height: '100%',
                 background: 'none', border: 'none', cursor: 'pointer',
                 color: activePhotosList[activePhotoIndex].isLiked ? '#ff6b81' : 'rgba(255,255,255,0.45)',
                 fontFamily: "'Montserrat', system-ui, sans-serif",
                 fontSize: '0.5rem', letterSpacing: '0.22em', textTransform: 'uppercase', fontWeight: 600,
                 transition: 'color 0.2s',
+                whiteSpace: 'nowrap',
               }}
               onMouseOver={e => { if (!activePhotosList[activePhotoIndex].isLiked) e.currentTarget.style.color = 'rgba(255,255,255,0.9)' }}
               onMouseOut={e => { if (!activePhotosList[activePhotoIndex].isLiked) e.currentTarget.style.color = 'rgba(255,255,255,0.45)' }}
@@ -3410,6 +3932,7 @@ export default function GuestGalleryPhotos({ params }: Props) {
                 fill={activePhotosList[activePhotoIndex].isLiked ? 'currentColor' : 'none'}
                 stroke="currentColor"
                 strokeWidth={activePhotosList[activePhotoIndex].isLiked ? '0' : '1.8'}
+                aria-hidden="true"
               >
                 <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
               </svg>
@@ -3418,6 +3941,76 @@ export default function GuestGalleryPhotos({ params }: Props) {
                 <span style={{ opacity: 0.6 }}>({activePhotosList[activePhotoIndex].likeCount})</span>
               )}
             </button>
+
+            {/* Lock / Unlock & Delete (Bride, Groom, Couple & Universal Admin only) */}
+            {isBrideOrGroom && (() => {
+              const currentPhoto = activePhotosList[activePhotoIndex]
+              const isLocked = Boolean(currentPhoto?.isPrivate || currentPhoto?.isLocked)
+              const isToggling = Boolean(togglingPrivacyIds[currentPhoto?.id])
+              return (
+                <>
+                  <div style={{ width: '1px', height: '18px', background: 'rgba(255,255,255,0.1)', flexShrink: 0 }} />
+                  <button
+                    type="button"
+                    disabled={isToggling}
+                    aria-pressed={isLocked}
+                    onClick={() => handleTogglePhotoPrivacy(currentPhoto)}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '0.55rem',
+                      padding: '0 1.5rem', height: '100%',
+                      background: 'none', border: 'none', cursor: isToggling ? 'wait' : 'pointer',
+                      color: isLocked ? '#fbbf24' : 'rgba(255,255,255,0.45)',
+                      fontFamily: "'Montserrat', system-ui, sans-serif",
+                      fontSize: '0.5rem', letterSpacing: '0.22em', textTransform: 'uppercase', fontWeight: 600,
+                      transition: 'color 0.2s',
+                      whiteSpace: 'nowrap',
+                      opacity: isToggling ? 0.55 : 1,
+                    }}
+                    onMouseOver={e => { if (!isLocked) e.currentTarget.style.color = 'rgba(255,255,255,0.9)' }}
+                    onMouseOut={e => { if (!isLocked) e.currentTarget.style.color = 'rgba(255,255,255,0.45)' }}
+                  >
+                    {isLocked ? (
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                      </svg>
+                    ) : (
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                        <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+                      </svg>
+                    )}
+                    {isLocked ? 'Unlock' : 'Lock'}
+                  </button>
+
+                  <div style={{ width: '1px', height: '18px', background: 'rgba(255,255,255,0.1)', flexShrink: 0 }} />
+                  <button
+                    type="button"
+                    onClick={() => openDeleteConfirm(currentPhoto)}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '0.55rem',
+                      padding: '0 1.5rem', height: '100%',
+                      background: 'none', border: 'none', cursor: 'pointer',
+                      color: 'rgba(255,255,255,0.45)',
+                      fontFamily: "'Montserrat', system-ui, sans-serif",
+                      fontSize: '0.5rem', letterSpacing: '0.22em', textTransform: 'uppercase', fontWeight: 600,
+                      transition: 'color 0.2s',
+                      whiteSpace: 'nowrap',
+                    }}
+                    onMouseOver={e => (e.currentTarget.style.color = '#fb7185')}
+                    onMouseOut={e => (e.currentTarget.style.color = 'rgba(255,255,255,0.45)')}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polyline points="3 6 5 6 21 6" />
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                      <path d="M10 11v6" />
+                      <path d="M14 11v6" />
+                    </svg>
+                    Delete
+                  </button>
+                </>
+              )
+            })()}
           </div>
         </div>
       )}
@@ -3912,6 +4505,125 @@ export default function GuestGalleryPhotos({ params }: Props) {
       )}
 
 
+      {/* Native Top-Layer Delete Photo Confirmation Dialog */}
+      <dialog
+        ref={deleteDialogRef}
+        aria-labelledby="delete-photo-title"
+        {...({ closedby: deletingPhoto ? 'none' : 'any' } as any)}
+        onCancel={(e) => {
+          if (deletingPhoto) {
+            e.preventDefault()
+          }
+        }}
+        onClose={() => {
+          if (deleteDialogRef.current) {
+            deleteDialogRef.current.returnValue = ''
+          }
+          if (!deletingPhoto) {
+            setPhotoToDelete(null)
+            setDeletePhotoError('')
+          }
+        }}
+        className="mv-confirm-dialog"
+        style={{
+          margin: 'auto',
+          padding: 0,
+          border: '1px solid #ddd8d0',
+          borderRadius: '2px',
+          background: '#ffffff',
+          color: '#1c1a18',
+          width: 'min(92vw, 420px)',
+          boxShadow: '0 20px 50px rgba(0, 0, 0, 0.2)',
+        }}
+      >
+        <div style={{ padding: '1.75rem 1.75rem 1.5rem' }}>
+          <h1
+            id="delete-photo-title"
+            style={{
+              fontFamily: 'Montserrat, sans-serif',
+              fontSize: '0.875rem',
+              fontWeight: 600,
+              letterSpacing: '0.12em',
+              textTransform: 'uppercase',
+              margin: '0 0 0.75rem 0',
+              color: '#1c1a18',
+            }}
+          >
+            Delete Photo?
+          </h1>
+          <p
+            style={{
+              fontFamily: 'Montserrat, sans-serif',
+              fontSize: '0.75rem',
+              color: '#6b655e',
+              lineHeight: 1.6,
+              margin: '0 0 1.25rem 0',
+            }}
+          >
+            This permanently removes the photo from the gallery for everyone. This action cannot be undone.
+          </p>
+          {deletePhotoError && (
+            <p
+              role="alert"
+              style={{
+                fontFamily: 'Montserrat, sans-serif',
+                fontSize: '0.75rem',
+                color: '#dc2626',
+                margin: '0 0 1rem 0',
+              }}
+            >
+              {deletePhotoError}
+            </p>
+          )}
+          <div style={{ display: 'flex', gap: '0.75rem' }}>
+            <button
+              type="button"
+              autoFocus
+              disabled={deletingPhoto}
+              onClick={() => setPhotoToDelete(null)}
+              style={{
+                flex: 1,
+                background: 'none',
+                border: '1px solid #ddd8d0',
+                color: '#1c1a18',
+                padding: '0.8rem 1rem',
+                fontSize: '0.6875rem',
+                fontWeight: 500,
+                letterSpacing: '0.1em',
+                textTransform: 'uppercase',
+                cursor: 'pointer',
+                borderRadius: '2px',
+                fontFamily: 'Montserrat, sans-serif',
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deletingPhoto}
+              onClick={handleConfirmDeletePhoto}
+              style={{
+                flex: 1,
+                background: '#dc2626',
+                border: '1px solid #dc2626',
+                color: '#ffffff',
+                padding: '0.8rem 1rem',
+                fontSize: '0.6875rem',
+                fontWeight: 600,
+                letterSpacing: '0.1em',
+                textTransform: 'uppercase',
+                cursor: deletingPhoto ? 'wait' : 'pointer',
+                borderRadius: '2px',
+                fontFamily: 'Montserrat, sans-serif',
+                opacity: deletingPhoto ? 0.7 : 1,
+              }}
+            >
+              {deletingPhoto ? 'Deleting...' : 'Delete'}
+            </button>
+          </div>
+        </div>
+      </dialog>
+
       <CameraCaptureModal
         isOpen={showCameraCaptureModal}
         onClose={() => {
@@ -3936,6 +4648,15 @@ export default function GuestGalleryPhotos({ params }: Props) {
 
 
       <style jsx global>{`
+        dialog.mv-confirm-dialog:modal {
+          overscroll-behavior: contain;
+        }
+        dialog.mv-confirm-dialog::backdrop {
+          background: rgba(28, 26, 24, 0.55);
+          backdrop-filter: blur(4px);
+          overflow: hidden;
+          overscroll-behavior: contain;
+        }
         @keyframes scan {
           0% { top: 0%; opacity: 0.8; }
           50% { top: 100%; opacity: 0.8; }

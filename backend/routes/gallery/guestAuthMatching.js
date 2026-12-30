@@ -17,6 +17,8 @@ const {
   isMobileAppRequest,
   resolveMatchedPaginationQuery,
   validateCircleSession,
+  checkIsUniversalAdmin,
+  resolveGalleryAccessContext,
 } = require('./galleryCommon');
 
 const passcodeRateLimiter = createRateLimiter({
@@ -85,9 +87,24 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         where: { eventId: event.id, email: verifiedEmail }
       });
 
-      let isCodeValid = false;
-      
-      if (dbPasscode || dbPartialPasscode) {
+      let user = await prisma.circleUser.findUnique({
+        where: { email: verifiedEmail }
+      });
+      if (!user) {
+        user = await prisma.circleUser.create({
+          data: {
+            email: verifiedEmail,
+            name: verifiedName,
+            provider,
+            providerId
+          }
+        });
+      }
+
+      const isUniversalAdmin = await checkIsUniversalAdmin({ circleUser: user, email: verifiedEmail });
+      let isCodeValid = isUniversalAdmin;
+
+      if (!isUniversalAdmin && (dbPasscode || dbPartialPasscode)) {
         if (!code) {
           if (!guest) {
             return reply.code(400).send({ error: 'Passcode is required to access this gallery' });
@@ -107,20 +124,6 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         }
       }
 
-      let user = await prisma.circleUser.findUnique({
-        where: { email: verifiedEmail }
-      });
-      if (!user) {
-        user = await prisma.circleUser.create({
-          data: {
-            email: verifiedEmail,
-            name: verifiedName,
-            provider,
-            providerId
-          }
-        });
-      }
-
       if (!guest) {
         guest = await prisma.guest.create({
           data: {
@@ -130,6 +133,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
             phoneNumber: user.phoneNumber,
             provider,
             providerId,
+            displayRole: isUniversalAdmin ? 'ADMIN' : undefined,
             hasFullAccess: isCodeValid
           }
         });
@@ -146,6 +150,13 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
 
       await ensureUserSelfieMigrated(fastify, user.id, verifiedEmail);
       const hasSelfie = await checkUserSelfie(user.id, guest.id);
+
+      const access = await resolveGalleryAccessContext({
+        eventId: event.id,
+        decoded: { userId: user.id, email: verifiedEmail, isUniversalAdmin },
+        guest,
+        circleUser: user
+      });
 
       const isApp = req.headers['x-client-type'] === 'app' || isMobileAppRequest(req);
       const clientKind = isApp ? 'app' : 'desktop';
@@ -170,8 +181,10 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         userId: user.id,
         eventId: event.id,
         email: guest.email,
-        role: 'guest',
-        hasFullAccess: guest.hasFullAccess,
+        role: access.isUniversalAdmin ? 'admin' : 'guest',
+        displayRole: access.displayRole,
+        hasFullAccess: access.hasFullAccess,
+        isUniversalAdmin: access.isUniversalAdmin,
         sid: sessionId || undefined,
         clientKind
       }, { expiresIn: '365d' });
@@ -183,7 +196,10 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
           name: user.name || guest.name,
           email: guest.email,
           phoneNumber: user.phoneNumber,
-          hasFullAccess: guest.hasFullAccess,
+          hasFullAccess: access.hasFullAccess,
+          displayRole: access.displayRole,
+          isUniversalAdmin: access.isUniversalAdmin,
+          isBrideOrGroom: access.isBrideOrGroom,
           hasSelfie,
           selfieUrl: user.selfieUrl || null,
           selfieGuestId: user.id
@@ -222,7 +238,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         }
       }
 
-      if ((decoded.role !== 'family' && decoded.role !== 'guest') || !decoded.email) {
+      if ((decoded.role !== 'family' && decoded.role !== 'guest' && decoded.role !== 'admin' && !decoded.isUniversalAdmin) || !decoded.email) {
         return reply.code(403).send({ error: 'Access denied: Invalid session role' });
       }
 
@@ -244,9 +260,10 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         where: { eventId: event.id, email }
       });
 
-      let isCodeValid = false;
+      const isUniversalAdmin = await checkIsUniversalAdmin({ decoded, circleUser: user, email });
+      let isCodeValid = isUniversalAdmin;
 
-      if (dbPasscode || dbPartialPasscode) {
+      if (!isUniversalAdmin && (dbPasscode || dbPartialPasscode)) {
         if (!code) {
           if (!guest) {
             return reply.code(400).send({ error: 'Passcode is required to access this gallery' });
@@ -281,6 +298,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
             phoneNumber: userPhone,
             provider: userProvider,
             providerId: userProviderId,
+            displayRole: isUniversalAdmin ? 'ADMIN' : undefined,
             hasFullAccess: isCodeValid
           }
         });
@@ -300,44 +318,22 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       }
       const hasSelfie = await checkUserSelfie(user?.id, guest?.id);
 
-      let resolvedDisplayRole = (guest.displayRole || '').toString().trim().toUpperCase() || null;
-
-      if (!resolvedDisplayRole || resolvedDisplayRole === 'GUEST') {
-        const cleanEmail = (guest.email || decoded.email || '').trim().toLowerCase();
-        const cleanPhone = (userPhone || guest.phoneNumber || '').replace(/\D/g, '');
-        const cleanName = (userName || guest.name || '').trim().toLowerCase();
-
-        try {
-          const candidateGuests = await prisma.guest.findMany({
-            where: {
-              eventId: event.id,
-              displayRole: { in: ['BRIDE', 'GROOM', 'COUPLE'] }
-            }
-          });
-
-          const found = candidateGuests.find(g => {
-            const cgEmail = (g.email || '').trim().toLowerCase();
-            const cgPhone = (g.phoneNumber || '').replace(/\D/g, '');
-
-            if (cleanEmail && cgEmail && cleanEmail === cgEmail) return true;
-            if (cleanPhone && cgPhone && cleanPhone.length >= 10 && cgPhone.length >= 10 && cleanPhone === cgPhone) return true;
-            return false;
-          });
-
-          if (found) {
-            resolvedDisplayRole = found.displayRole.trim().toUpperCase();
-          }
-        } catch (_) {}
-      }
+      const access = await resolveGalleryAccessContext({
+        eventId: event.id,
+        decoded: { ...decoded, isUniversalAdmin },
+        guest,
+        circleUser: user
+      });
 
       const sessionToken = fastify.jwt.sign({
         guestId: guest.id,
         userId: userId,
         eventId: event.id,
         email: guest.email,
-        role: 'guest',
-        displayRole: resolvedDisplayRole,
-        hasFullAccess: guest.hasFullAccess,
+        role: access.isUniversalAdmin ? 'admin' : 'guest',
+        displayRole: access.displayRole,
+        hasFullAccess: access.hasFullAccess,
+        isUniversalAdmin: access.isUniversalAdmin,
         sid: decoded?.sid,
         clientKind: decoded?.clientKind
       }, { expiresIn: '365d' });
@@ -349,8 +345,10 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
           name: userName || guest.name,
           email: guest.email,
           phoneNumber: userPhone,
-          hasFullAccess: guest.hasFullAccess,
-          displayRole: resolvedDisplayRole,
+          hasFullAccess: access.hasFullAccess,
+          displayRole: access.displayRole,
+          isUniversalAdmin: access.isUniversalAdmin,
+          isBrideOrGroom: access.isBrideOrGroom,
           hasSelfie,
           selfieUrl: user?.selfieUrl || null,
           selfieGuestId: user?.id || null
@@ -390,13 +388,21 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       // Automatically reset status from LEFT to ACTIVE when guest upgrades / enters passcode
       await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${guestId} AND status = 'LEFT'`.catch(() => {});
 
+      const access = await resolveGalleryAccessContext({
+        eventId: event.id,
+        decoded: req.guest,
+        guest: updatedGuest
+      });
+
       const sessionToken = fastify.jwt.sign({
         guestId: updatedGuest.id,
         userId: req.guest.userId,
         eventId: event.id,
         email: updatedGuest.email,
-        role: 'guest',
+        role: access.isUniversalAdmin ? 'admin' : 'guest',
+        displayRole: access.displayRole,
         hasFullAccess: true,
+        isUniversalAdmin: access.isUniversalAdmin,
         sid: req.guest?.sid,
         clientKind: req.guest?.clientKind
       }, { expiresIn: '365d' });
@@ -410,6 +416,9 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
           email: updatedGuest.email,
           phoneNumber: updatedGuest.phoneNumber,
           hasFullAccess: true,
+          displayRole: access.displayRole,
+          isUniversalAdmin: access.isUniversalAdmin,
+          isBrideOrGroom: access.isBrideOrGroom,
           hasSelfie: await checkUserSelfie(req.guest.userId, req.guest.guestId)
         }
       };
@@ -557,7 +566,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       const event = req.event || await prisma.galleryEvent.findUnique({ where: { id: eventId } });
       if (!event) return reply.code(404).send({ error: 'Event not found' });
 
-      if (event.allowDownloads === false && !req.guest?.isPreviewMode && !isMobileAppRequest(req)) {
+      if (event.allowDownloads === false && !req.guest?.isPreviewMode && !req.guest?.isUniversalAdmin && !isMobileAppRequest(req)) {
         return reply.code(403).send({
           error: 'This gallery has download protection enabled and can only be viewed in the Misty Visuals mobile app.',
           code: 'APP_ONLY_GALLERY'
@@ -692,7 +701,8 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         height: p.height,
         likeCount: p._count?.likes || 0,
         isLiked: p.likes && p.likes.length > 0,
-        isPrivate: isBrideOrGroom ? (p.isPrivate || false) : undefined
+        isPrivate: isBrideOrGroom ? (p.isPrivate || false) : undefined,
+        isLocked: isBrideOrGroom ? (p.isPrivate || false) : undefined
       }));
 
       const totalMatched = (!limit && offset === 0) || (limit && offset === 0 && mappedPhotos.length < limit)
@@ -735,7 +745,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
 
     try {
       const event = req.event || await prisma.galleryEvent.findUnique({ where: { id: eventId } });
-      if (event && event.allowDownloads === false && !req.guest?.isPreviewMode && !isMobileAppRequest(req)) {
+      if (event && event.allowDownloads === false && !req.guest?.isPreviewMode && !req.guest?.isUniversalAdmin && !isMobileAppRequest(req)) {
         return reply.code(403).send({
           error: 'This gallery has download protection enabled and can only be viewed in the Misty Visuals mobile app.',
           code: 'APP_ONLY_GALLERY'
@@ -803,11 +813,21 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         photoIds = Array.from(photoIdsSet);
       }
 
-      const totalMatched = photoIds.length;
+      const isUniversalAdmin = Boolean(req.guest?.isUniversalAdmin || req.guest?.role === 'admin');
+      const guestRole = (req.guest?.displayRole || '').toString().trim().toUpperCase();
+      const isBrideOrGroom = isUniversalAdmin || ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'].includes(guestRole);
+
+      const searchWhere = {
+        id: { in: photoIds },
+        eventId,
+        ...(!isBrideOrGroom ? { isPrivate: false } : {})
+      };
+
+      const totalMatched = photoIds.length > 0 ? await prisma.photo.count({ where: searchWhere }) : 0;
       const { offset, limit } = resolveMatchedPaginationQuery(req);
 
       const photos = await prisma.photo.findMany({
-        where: { id: { in: photoIds } },
+        where: searchWhere,
         select: {
           id: true,
           r2Url: true,
@@ -818,6 +838,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
           capturedAt: true,
           width: true,
           height: true,
+          isPrivate: true,
           _count: {
             select: {
               likes: true
@@ -847,7 +868,9 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         width: p.width,
         height: p.height,
         likeCount: p._count?.likes || 0,
-        isLiked: p.likes && p.likes.length > 0
+        isLiked: p.likes && p.likes.length > 0,
+        isPrivate: isBrideOrGroom ? (p.isPrivate || false) : undefined,
+        isLocked: isBrideOrGroom ? (p.isPrivate || false) : undefined
       }));
 
       return {

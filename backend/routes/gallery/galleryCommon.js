@@ -299,7 +299,13 @@ const resolveAnchorVector = async ({ userId, email, guestId } = {}) => {
   return null;
 };
 
-const { verifyGuestAuth, verifyFamilyAuth, validateCircleSession } = require('../../utils/galleryAuth');
+const {
+  verifyGuestAuth,
+  verifyFamilyAuth,
+  validateCircleSession,
+  checkIsUniversalAdmin,
+  resolveGalleryAccessContext,
+} = require('../../utils/galleryAuth');
 
 module.exports = {
   PHOTO_UPLOAD_DIR,
@@ -318,5 +324,7 @@ module.exports = {
   verifyGuestAuth,
   verifyFamilyAuth,
   validateCircleSession,
+  checkIsUniversalAdmin,
+  resolveGalleryAccessContext,
 };
 

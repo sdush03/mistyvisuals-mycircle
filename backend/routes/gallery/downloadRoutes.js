@@ -9,6 +9,7 @@ const {
   resolveAnchorVector,
   getArchiver,
   verifyGuestAuth,
+  resolveGalleryAccessContext,
 } = require('./galleryCommon');
 
 const zipDownloadRateLimiter = createRateLimiter({
@@ -40,7 +41,7 @@ module.exports = async function downloadRoutes(fastify, opts) {
       const event = req.event || await prisma.galleryEvent.findUnique({ where: { id: eventId } });
       if (!event) return reply.code(404).send({ error: 'Event not found' });
 
-      if (event.allowDownloads === false) {
+      if (event.allowDownloads === false && !req.guest?.isUniversalAdmin && !req.guest?.isPreviewMode) {
         return reply.code(403).send({ error: 'Downloads are disabled for this gallery' });
       }
 
@@ -110,7 +111,10 @@ module.exports = async function downloadRoutes(fastify, opts) {
       }
 
       const photos = await prisma.photo.findMany({
-        where: { id: { in: photoIds } }
+        where: {
+          id: { in: photoIds },
+          ...(!req.guest?.isBrideOrGroom && !req.guest?.isUniversalAdmin ? { isPrivate: false } : {})
+        }
       });
 
       if (photos.length === 0) {
@@ -192,8 +196,34 @@ module.exports = async function downloadRoutes(fastify, opts) {
         include: { galleryEvent: true }
       });
 
-      if (photo && photo.galleryEvent && photo.galleryEvent.allowDownloads === false) {
+      let tokenIsUniversalAdmin = false;
+      let tokenIsBrideOrGroom = false;
+      let guestToken = req.query.token;
+      if (!guestToken && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+        guestToken = req.headers.authorization.split(' ')[1];
+      }
+      if (guestToken) {
+        try {
+          const decoded = fastify.jwt.verify(guestToken);
+          const dbGuest = decoded.guestId
+            ? await prisma.guest.findUnique({ where: { id: decoded.guestId } }).catch(() => null)
+            : null;
+          const access = await resolveGalleryAccessContext({
+            eventId: photo?.eventId || decoded.eventId,
+            decoded,
+            guest: dbGuest
+          });
+          tokenIsUniversalAdmin = access.isUniversalAdmin;
+          tokenIsBrideOrGroom = access.isBrideOrGroom;
+        } catch (_) {}
+      }
+
+      if (photo && photo.galleryEvent && photo.galleryEvent.allowDownloads === false && !tokenIsUniversalAdmin) {
         return reply.code(403).send({ error: 'Downloads are disabled for this gallery' });
+      }
+
+      if (photo && photo.isPrivate && !tokenIsBrideOrGroom) {
+        return reply.code(403).send({ error: 'Only Bride, Groom, or Admin can download locked photos' });
       }
 
       // Determine true image target URL
@@ -322,7 +352,7 @@ module.exports = async function downloadRoutes(fastify, opts) {
   // Bulk download streaming ZIP endpoint
   fastify.get('/api/gallery/public/events/:slug/bulk-download', { preHandler: zipDownloadRateLimiter }, async (req, reply) => {
     const slug = req.params.slug.toLowerCase().trim();
-    const { pin } = req.query;
+    const { pin, token: queryToken } = req.query;
 
     try {
       const event = await prisma.galleryEvent.findUnique({
@@ -340,16 +370,42 @@ module.exports = async function downloadRoutes(fastify, opts) {
         return reply.code(404).send({ error: 'Gallery not found' });
       }
 
-      if (!event.allowBulkDownloads) {
-        return reply.code(403).send({ error: 'Bulk downloads are disabled for this gallery' });
+      let isPrivilegedRole = false;
+      const authHeader = req.headers.authorization;
+      const rawToken = queryToken || (authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null);
+      if (rawToken) {
+        try {
+          const decoded = fastify.jwt.verify(rawToken);
+          let dbGuest = null;
+          if (decoded.guestId) {
+            dbGuest = await prisma.guest.findFirst({ where: { id: decoded.guestId, eventId: event.id } }).catch(() => null);
+          } else if (decoded.email) {
+            dbGuest = await prisma.guest.findFirst({ where: { email: decoded.email.trim().toLowerCase(), eventId: event.id } }).catch(() => null);
+          }
+          const access = await resolveGalleryAccessContext({
+            eventId: event.id,
+            decoded,
+            guest: dbGuest
+          });
+          isPrivilegedRole = access.isBrideOrGroom || access.isUniversalAdmin;
+        } catch (_) {}
       }
 
-      if (event.bulkDownloadPin && event.bulkDownloadPin !== pin) {
-        return reply.code(401).send({ error: 'Invalid bulk download PIN' });
+      if (!isPrivilegedRole) {
+        if (!event.allowBulkDownloads) {
+          return reply.code(403).send({ error: 'Bulk downloads are disabled for this gallery' });
+        }
+
+        if (event.bulkDownloadPin && event.bulkDownloadPin !== pin) {
+          return reply.code(401).send({ error: 'Invalid bulk download PIN' });
+        }
       }
 
       const photos = await prisma.photo.findMany({
-        where: { eventId: event.id }
+        where: {
+          eventId: event.id,
+          ...(!isPrivilegedRole ? { isPrivate: false } : {})
+        }
       });
 
       if (photos.length === 0) {

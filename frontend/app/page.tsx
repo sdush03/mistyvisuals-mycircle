@@ -21,12 +21,15 @@ interface CircleEvent {
   matchedCount: number
   eventToken: string
   allowDownloads?: boolean
+  isUniversalAdmin?: boolean
   guestInfo: {
     id: number
     name: string
     email: string
     phoneNumber: string | null
     hasFullAccess: boolean
+    displayRole?: string | null
+    isUniversalAdmin?: boolean
     hasSelfie?: boolean
     selfieUrl?: string | null
     selfieGuestId?: number | null
@@ -564,8 +567,13 @@ export default function CirclePage() {
     } catch (_) {}
 
     localStorage.setItem(`mv_gallery_token_${ev.slug}`, ev.eventToken)
+    const resolvedIsAdmin = Boolean(ev.isUniversalAdmin || ev.guestInfo?.isUniversalAdmin)
+    const resolvedRole = (ev.guestInfo?.displayRole || (resolvedIsAdmin ? 'ADMIN' : 'GUEST')).toUpperCase()
     const guestData = {
       ...ev.guestInfo,
+      displayRole: resolvedRole,
+      isUniversalAdmin: resolvedIsAdmin,
+      isBrideOrGroom: resolvedIsAdmin || ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'].includes(resolvedRole),
       hasSelfie: ev.guestInfo.hasSelfie ?? Boolean(selfieUrl || profile?.hasSelfie),
       selfieUrl: ev.guestInfo.selfieUrl || selfieUrl || profile?.selfieUrl || null,
       selfieGuestId: ev.guestInfo.selfieGuestId || profile?.selfieGuestId || profile?.id || null

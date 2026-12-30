@@ -17,6 +17,8 @@ const {
   verifyFamilyAuth,
   isMobileAppRequest,
   validateCircleSession,
+  checkIsUniversalAdmin,
+  resolveGalleryAccessContext,
 } = require('./galleryCommon');
 
 const familyAuthRateLimiter = createRateLimiter({
@@ -166,9 +168,12 @@ module.exports = async function familyRoutes(fastify, opts) {
       );
       const sessionId = Number(newSess.rows[0]?.id || 0);
 
+      const isUniversalAdmin = await checkIsUniversalAdmin({ circleUser: user });
+
       const familyToken = fastify.jwt.sign({
         email: user.email,
-        role: 'family',
+        role: isUniversalAdmin ? 'admin' : 'family',
+        isUniversalAdmin,
         name: user.name || verifiedName,
         userId: user.id,
         sid: sessionId,
@@ -182,6 +187,7 @@ module.exports = async function familyRoutes(fastify, opts) {
           name: user.name || verifiedName,
           email: user.email,
           phoneNumber: user.phoneNumber,
+          isUniversalAdmin,
           hasSelfie: await checkUserSelfie(user.id),
           selfieGuestId: user.id
         }
@@ -205,7 +211,7 @@ module.exports = async function familyRoutes(fastify, opts) {
         return reply.code(401).send({ error: 'Invalid or expired event token' });
       }
 
-      if (decoded.role !== 'guest' || !decoded.email) {
+      if ((decoded.role !== 'guest' && decoded.role !== 'admin' && !decoded.isUniversalAdmin) || !decoded.email) {
         return reply.code(403).send({ error: 'Invalid token role' });
       }
 
@@ -270,9 +276,12 @@ module.exports = async function familyRoutes(fastify, opts) {
       );
       const sessionId = Number(newSess.rows[0]?.id || 0);
 
+      const isUniversalAdmin = await checkIsUniversalAdmin({ decoded, circleUser: user });
+
       const familyToken = fastify.jwt.sign({
         email,
-        role: 'family',
+        role: isUniversalAdmin ? 'admin' : 'family',
+        isUniversalAdmin,
         name: guest.name,
         userId: user.id,
         sid: sessionId,
@@ -286,6 +295,7 @@ module.exports = async function familyRoutes(fastify, opts) {
           name: user.name || guest.name,
           email,
           phoneNumber: isDeactivated ? null : (user.phoneNumber || guest.phoneNumber),
+          isUniversalAdmin,
           hasSelfie: isDeactivated ? false : hasSelfie,
           selfieGuestId: user.id,
           selfieUrl: isDeactivated ? null : (user.selfieUrl || null)
@@ -339,6 +349,33 @@ module.exports = async function familyRoutes(fastify, opts) {
           where: { email },
           include: { galleryEvent: true }
         });
+
+        if (req.family?.isUniversalAdmin) {
+          const existingEventIds = new Set(guestProfiles.map((g) => g.eventId));
+          const allActiveEvents = await prisma.galleryEvent.findMany({
+            where: { active: true, NOT: { slug: 'system-directory' } }
+          });
+          for (const ev of allActiveEvents) {
+            if (!existingEventIds.has(ev.id)) {
+              const adminGuest = await prisma.guest.upsert({
+                where: { eventId_email: { eventId: ev.id, email } },
+                update: { hasFullAccess: true, displayRole: 'ADMIN' },
+                create: {
+                  eventId: ev.id,
+                  email,
+                  name: user.name || 'Universal Admin',
+                  phoneNumber: user.phoneNumber,
+                  provider: user.provider || 'circle',
+                  providerId: user.providerId || 'universal-admin',
+                  hasFullAccess: true,
+                  displayRole: 'ADMIN'
+                },
+                include: { galleryEvent: true }
+              }).catch(() => null);
+              if (adminGuest) guestProfiles.push(adminGuest);
+            }
+          }
+        }
 
         // Fetch LEFT status separately via raw SQL (Prisma client may not have status yet)
         const leftRows = await prisma.$queryRaw`
@@ -521,7 +558,8 @@ module.exports = async function familyRoutes(fastify, opts) {
 
       const refreshedToken = fastify.jwt.sign({
         email: user.email,
-        role: 'family',
+        role: req.family?.isUniversalAdmin ? 'admin' : 'family',
+        isUniversalAdmin: Boolean(req.family?.isUniversalAdmin),
         name: user.name,
         userId: user.id,
         sid: req.family?.sid,
@@ -535,6 +573,7 @@ module.exports = async function familyRoutes(fastify, opts) {
             name: user.name,
             email,
             phoneNumber: isDeactivated ? null : user.phoneNumber,
+            isUniversalAdmin: Boolean(req.family?.isUniversalAdmin),
             hasSelfie: isDeactivated ? false : !!(user.selfieVector || user.selfieUrl),
             selfieGuestId: user.id,
             selfieUrl: isDeactivated ? null : (user.selfieUrl || null)
@@ -809,13 +848,23 @@ module.exports = async function familyRoutes(fastify, opts) {
         });
       }
 
+      const access = await resolveGalleryAccessContext({
+        eventId: guest.eventId,
+        decoded: req.guest,
+        guest,
+        circleUser: user
+      });
+
       return {
         profile: {
           id: guest.id,
           name: user.name || guest.name,
           email: guest.email,
           phoneNumber: user.phoneNumber,
-          hasFullAccess: guest.hasFullAccess,
+          hasFullAccess: access.hasFullAccess,
+          displayRole: access.displayRole,
+          isUniversalAdmin: access.isUniversalAdmin,
+          isBrideOrGroom: access.isBrideOrGroom,
           hasSelfie: await checkUserSelfie(user.id, guest.id),
           selfieGuestId: user.id,
           selfieUrl: user.selfieUrl || null

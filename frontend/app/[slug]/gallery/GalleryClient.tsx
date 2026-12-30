@@ -14,6 +14,7 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
   const [guest, setGuest] = useState<any>(null)
   const [showLoginModal, setShowLoginModal] = useState(false)
   const [showAppPromptModal, setShowAppPromptModal] = useState(false)
+  const [appOnlyNotice, setAppOnlyNotice] = useState('')
   const [inviteCode, setInviteCode] = useState<string | undefined>(undefined)
   const [existingToken, setExistingToken] = useState<string | undefined>(undefined)
   const [existingProfile, setExistingProfile] = useState<any>(null)
@@ -43,9 +44,13 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
     }
 
     const fetchUrl = `${apiUrl}/api/gallery/public/events/${slug}`
+    const storedGalleryToken = localStorage.getItem(`mv_gallery_token_${slug}`)
+    const authCandidate = storedGalleryToken || cToken || localStorage.getItem('mv_circle_token')
 
-    // 1. Fetch public event details
-    fetch(fetchUrl)
+    // 1. Fetch public event details (pass token if present so Universal Admin status is resolved)
+    fetch(fetchUrl, {
+      headers: authCandidate ? { 'Authorization': `Bearer ${authCandidate}` } : undefined
+    })
       .then(res => {
         if (!res.ok) throw new Error('Gallery not found or inactive')
         return res.json()
@@ -54,7 +59,7 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
         setEvent(data)
 
         // 2. Check if already authenticated
-        const token = localStorage.getItem(`mv_gallery_token_${slug}`)
+        const token = storedGalleryToken
         if (token) {
           try {
             // Verify token is valid & fetch profiles
@@ -74,6 +79,9 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
                   phoneNumber: profileData.profile.phoneNumber,
                   hasSelfie: profileData.profile.hasSelfie,
                   hasFullAccess: profileData.profile.hasFullAccess,
+                  displayRole: profileData.profile.displayRole || null,
+                  isUniversalAdmin: Boolean(profileData.profile.isUniversalAdmin),
+                  isBrideOrGroom: Boolean(profileData.profile.isBrideOrGroom),
                   selfieUrl: profileData.profile.selfieUrl || null,
                   selfieGuestId: profileData.profile.selfieGuestId || null
                 }
@@ -102,13 +110,14 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
                 setExistingToken(token)
                 setExistingProfile(localGuest)
                 
-                // Only bypass if both are complete and not on mobile and downloads are allowed
-                if (data.allowDownloads !== false && !isMobile && localGuest.phoneNumber && localGuest.hasSelfie) {
+                const canBypassAppOnly = Boolean(localGuest.isUniversalAdmin || data.isAdminAccess)
+                const isProfileReady = Boolean(localGuest.isUniversalAdmin || (localGuest.phoneNumber && localGuest.hasSelfie))
+                if ((data.allowDownloads !== false || canBypassAppOnly) && !isMobile && isProfileReady) {
                   localStorage.setItem(`mv_gallery_guest_${slug}`, JSON.stringify(localGuest))
                   setGuest(localGuest)
                   router.push(`/${slug}/gallery/photos`)
                   return
-                } else if (!isMobile && data.allowDownloads !== false) {
+                } else if (!isMobile && (data.allowDownloads !== false || canBypassAppOnly)) {
                   // Incomplete profile: force open login modal to prompt mobile/selfie completion on desktop
                   setShowLoginModal(true)
                 }
@@ -141,6 +150,9 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
                     phoneNumber: exchangeData.guest.phoneNumber,
                     hasSelfie: exchangeData.guest.hasSelfie,
                     hasFullAccess: exchangeData.guest.hasFullAccess,
+                    displayRole: exchangeData.guest.displayRole || null,
+                    isUniversalAdmin: Boolean(exchangeData.guest.isUniversalAdmin),
+                    isBrideOrGroom: Boolean(exchangeData.guest.isBrideOrGroom),
                     selfieUrl: exchangeData.guest.selfieUrl || null,
                     selfieGuestId: exchangeData.guest.selfieGuestId || null
                   }
@@ -149,12 +161,14 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
                   setExistingToken(exchangeData.token)
                   setExistingProfile(localGuest)
                   
-                  if (data.allowDownloads !== false && !isMobile && localGuest.phoneNumber && localGuest.hasSelfie) {
+                  const canBypassAppOnly = Boolean(localGuest.isUniversalAdmin || data.isAdminAccess)
+                  const isProfileReady = Boolean(localGuest.isUniversalAdmin || (localGuest.phoneNumber && localGuest.hasSelfie))
+                  if ((data.allowDownloads !== false || canBypassAppOnly) && !isMobile && isProfileReady) {
                     localStorage.setItem(`mv_gallery_guest_${slug}`, JSON.stringify(localGuest))
                     setGuest(localGuest)
                     router.push(`/${slug}/gallery/photos`)
                     return
-                  } else if (!isMobile && data.allowDownloads !== false) {
+                  } else if (!isMobile && (data.allowDownloads !== false || canBypassAppOnly)) {
                     // Incomplete profile: force open login modal to prompt mobile/selfie completion on desktop
                     setShowLoginModal(true)
                   }
@@ -179,11 +193,18 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
   }, [slug, router, apiUrl])
 
   const handleLoginSuccess = (profile: any, token: string) => {
-    setLoading(true)
     localStorage.setItem(`mv_gallery_token_${slug}`, token)
     localStorage.setItem(`mv_gallery_guest_${slug}`, JSON.stringify(profile))
     setGuest(profile)
     setShowLoginModal(false)
+
+    if (event?.allowDownloads === false && !profile?.isUniversalAdmin && !event?.isAdminAccess) {
+      setAppOnlyNotice('This gallery is app-exclusive for guests. Please open it in the My Circle mobile app.')
+      setShowAppPromptModal(true)
+      return
+    }
+
+    setLoading(true)
     router.push(`/${slug}/gallery/photos`)
   }
 
@@ -212,7 +233,7 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
     if (e) e.stopPropagation()
     if (isMobileDevice) {
       handleOpenApp(e)
-    } else if (event?.allowDownloads === false) {
+    } else if (event?.allowDownloads === false && !event?.isAdminAccess) {
       setShowAppPromptModal(true)
     } else {
       setShowLoginModal(true)
@@ -338,10 +359,10 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
         minHeight: '560px',
         overflow: 'hidden',
         background: '#111',
-        cursor: (showLoginModal || showAppPromptModal || event?.allowDownloads === false) ? 'default' : 'pointer'
+        cursor: (showLoginModal || showAppPromptModal || (event?.allowDownloads === false && !event?.isAdminAccess)) ? 'default' : 'pointer'
       }}
       onClick={() => {
-        if (!showLoginModal && !showAppPromptModal && event?.allowDownloads !== false) {
+        if (!showLoginModal && !showAppPromptModal && (event?.allowDownloads !== false || event?.isAdminAccess)) {
           handleEnterGallery()
         }
       }}
@@ -414,9 +435,9 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
           onClick={handleEnterGallery}
           className="cover-cta"
         >
-          {event?.allowDownloads === false ? 'View in App' : 'Enter Gallery'}
+          {event?.allowDownloads === false && !event?.isAdminAccess ? 'View in App' : 'Enter Gallery'}
         </button>
-        {event?.allowDownloads === false && (
+        {event?.allowDownloads === false && !event?.isAdminAccess && (
           <p style={{
             fontFamily: 'var(--font-sans)',
             fontSize: '0.6875rem',
@@ -598,6 +619,43 @@ export default function GuestGallerySplash({ slug }: { slug: string }) {
                 />
               </a>
             </div>
+
+            {appOnlyNotice && (
+              <p style={{
+                fontFamily: '"Montserrat", system-ui, sans-serif',
+                fontSize: '0.6875rem',
+                color: '#f59e0b',
+                marginTop: '1rem',
+                marginBottom: 0,
+                lineHeight: 1.4
+              }}>
+                {appOnlyNotice}
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setAppOnlyNotice('')
+                setShowAppPromptModal(false)
+                setShowLoginModal(true)
+              }}
+              style={{
+                marginTop: '1.25rem',
+                background: 'none',
+                border: 'none',
+                color: 'rgba(255, 255, 255, 0.5)',
+                fontFamily: '"Montserrat", system-ui, sans-serif',
+                fontSize: '0.625rem',
+                letterSpacing: '0.14em',
+                textTransform: 'uppercase',
+                cursor: 'pointer',
+                textDecoration: 'underline'
+              }}
+              className="hover:text-white transition-colors"
+            >
+              Admin Sign In
+            </button>
           </div>
         </div>
       )}

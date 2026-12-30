@@ -1,6 +1,98 @@
 const { prisma } = require('../prisma');
 const { pool } = require('../db');
 
+const COUPLE_ROLES = ['BRIDE', 'GROOM', 'COUPLE'];
+const PRIVILEGED_ROLES = ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'];
+
+/**
+ * Checks whether a token payload, CircleUser ID, or email belongs to a Universal Admin.
+ */
+async function checkIsUniversalAdmin({ decoded, userId, email, guest, circleUser } = {}) {
+  if (
+    decoded?.isUniversalAdmin ||
+    decoded?.role === 'admin' ||
+    (Array.isArray(decoded?.roles) && decoded.roles.includes('admin'))
+  ) {
+    return true;
+  }
+
+  const guestRole = (guest?.displayRole || '').toString().trim().toUpperCase();
+  if (['ADMIN', 'UNIVERSAL_ADMIN'].includes(guestRole)) {
+    return true;
+  }
+
+  const candidateUserId = Number(circleUser?.id || userId || decoded?.userId || 0);
+  if (candidateUserId > 0) {
+    const record = await prisma.universalAdmin.findUnique({
+      where: { userId: candidateUserId }
+    }).catch(() => null);
+    if (record) return true;
+  }
+
+  const checkEmail = (guest?.email || circleUser?.email || email || decoded?.email || '').trim().toLowerCase();
+  if (checkEmail) {
+    const cu = circleUser || await prisma.circleUser.findUnique({ where: { email: checkEmail } }).catch(() => null);
+    if (cu) {
+      const record = await prisma.universalAdmin.findUnique({
+        where: { userId: Number(cu.id) }
+      }).catch(() => null);
+      if (record) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Resolves unified gallery access context (Universal Admin, Bride/Groom/Couple, and full access).
+ */
+async function resolveGalleryAccessContext({ eventId, decoded, guest, circleUser, candidateCoupleGuests } = {}) {
+  const isUniversalAdmin = await checkIsUniversalAdmin({ decoded, guest, circleUser });
+
+  let resolvedDisplayRole = (guest?.displayRole || decoded?.displayRole || '').toString().trim().toUpperCase() || null;
+
+  if (!isUniversalAdmin && (!resolvedDisplayRole || !COUPLE_ROLES.includes(resolvedDisplayRole)) && eventId && guest) {
+    const cleanEmail = (guest.email || decoded?.email || '').trim().toLowerCase();
+    const cleanPhone = (guest.phoneNumber || circleUser?.phoneNumber || '').replace(/\D/g, '');
+
+    if (cleanEmail || cleanPhone.length >= 10) {
+      const candidates = candidateCoupleGuests || await prisma.guest.findMany({
+        where: { eventId, displayRole: { in: COUPLE_ROLES } }
+      }).catch(() => []);
+
+      const found = candidates.find((c) => {
+        if (c.eventId && c.eventId !== eventId) return false;
+        const cgEmail = (c.email || '').trim().toLowerCase();
+        const cgPhone = (c.phoneNumber || '').replace(/\D/g, '');
+        if (cleanEmail && cgEmail && cleanEmail === cgEmail) return true;
+        if (cleanPhone.length >= 10 && cgPhone.length >= 10 && cleanPhone === cgPhone) return true;
+        return false;
+      });
+
+      if (found) {
+        resolvedDisplayRole = found.displayRole.trim().toUpperCase();
+      }
+    }
+  }
+
+  if (isUniversalAdmin && (!resolvedDisplayRole || resolvedDisplayRole === 'GUEST')) {
+    resolvedDisplayRole = 'ADMIN';
+  }
+  if (!resolvedDisplayRole) {
+    resolvedDisplayRole = 'GUEST';
+  }
+
+  const isBrideOrGroom = Boolean(isUniversalAdmin || PRIVILEGED_ROLES.includes(resolvedDisplayRole));
+  const hasFullAccess = Boolean(isUniversalAdmin || isBrideOrGroom || guest?.hasFullAccess);
+
+  return {
+    isUniversalAdmin,
+    displayRole: resolvedDisplayRole,
+    isBrideOrGroom,
+    hasFullAccess,
+  };
+}
+
 // Middleware helper to verify guest JWT token
 async function verifyGuestAuth(req, reply) {
   try {
@@ -140,22 +232,12 @@ async function verifyGuestAuth(req, reply) {
     }
 
     const resolvedUserId = decoded.userId || (dbGuest ? dbGuest.id : 0);
-    if (!isUniversalAdmin && resolvedUserId) {
-      const universalAdminRecord = await prisma.universalAdmin.findUnique({
-        where: { userId: Number(resolvedUserId) }
-      }).catch(() => null);
-      if (universalAdminRecord) isUniversalAdmin = true;
-    }
-    if (!isUniversalAdmin && (decoded.email || dbGuest?.email)) {
-      const checkEmail = (decoded.email || dbGuest?.email).trim().toLowerCase();
-      const circleUser = await prisma.circleUser.findUnique({ where: { email: checkEmail } }).catch(() => null);
-      if (circleUser) {
-        const universalAdminRecord = await prisma.universalAdmin.findUnique({
-          where: { userId: Number(circleUser.id) }
-        }).catch(() => null);
-        if (universalAdminRecord) isUniversalAdmin = true;
-      }
-    }
+    const access = await resolveGalleryAccessContext({
+      eventId: event ? event.id : decoded.eventId,
+      decoded: { ...decoded, isUniversalAdmin },
+      guest: dbGuest
+    });
+    isUniversalAdmin = access.isUniversalAdmin;
 
     req.guest = {
       ...decoded,
@@ -163,8 +245,9 @@ async function verifyGuestAuth(req, reply) {
       userId: resolvedUserId,
       eventId: event ? event.id : decoded.eventId,
       role: isUniversalAdmin ? 'admin' : (decoded.role || 'guest'),
-      displayRole: isUniversalAdmin ? (dbGuest?.displayRole || 'ADMIN') : (dbGuest ? dbGuest.displayRole : decoded.displayRole),
-      hasFullAccess: isUniversalAdmin || (dbGuest ? dbGuest.hasFullAccess : decoded.hasFullAccess),
+      displayRole: access.displayRole,
+      hasFullAccess: access.hasFullAccess,
+      isBrideOrGroom: access.isBrideOrGroom,
       isUniversalAdmin,
       isPreviewMode: isAdminPreview
     };
@@ -247,4 +330,10 @@ async function validateCircleSession(sid) {
   }
 }
 
-module.exports = { verifyGuestAuth, verifyFamilyAuth, validateCircleSession };
+module.exports = {
+  verifyGuestAuth,
+  verifyFamilyAuth,
+  validateCircleSession,
+  checkIsUniversalAdmin,
+  resolveGalleryAccessContext,
+};

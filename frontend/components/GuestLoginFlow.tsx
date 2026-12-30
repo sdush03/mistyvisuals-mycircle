@@ -11,6 +11,9 @@ interface GuestProfile {
   phoneNumber?: string | null
   hasSelfie?: boolean
   hasFullAccess?: boolean
+  displayRole?: string | null
+  isUniversalAdmin?: boolean
+  isBrideOrGroom?: boolean
 }
 
 interface GuestLoginFlowProps {
@@ -247,8 +250,10 @@ export function GuestLoginFlow({
     setPendingOauthProvider(null)
     setShowPasscodeScreenAfterAuth(false)
 
-    // Determine next steps in the flow
-    if (!profile.phoneNumber) {
+    // Determine next steps in the flow (Universal Admins can enter directly without phone/selfie)
+    if (profile.isUniversalAdmin) {
+      onSuccess(profile, sessionToken)
+    } else if (!profile.phoneNumber) {
       setShowPhoneModal(true)
       setShowSelfieCapture(false)
     } else if (!profile.hasSelfie) {
