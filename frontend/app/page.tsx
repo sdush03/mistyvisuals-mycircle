@@ -1258,7 +1258,7 @@ export default function CirclePage() {
               gridTemplateColumns: '1.2fr 1fr',
               gap: '1.25rem',
               width: '100%',
-              fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "SF Pro", "Helvetica Neue", "Segoe UI", Arial, sans-serif',
+              fontFamily: 'Arial, Helvetica, sans-serif',
             }}>
               <div style={{
                 background: '#ffffff',
