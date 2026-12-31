@@ -60,15 +60,14 @@ export default function CirclePage() {
   useEffect(() => {
     if (token) return
     let cancelled = false
-    fetch(`${apiUrl}/api/website/home`)
+    fetch('/api/hero-photo')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled) return
-        const hero = data?.hero
-        if (hero?.media_type === 'image' && hero.media_url) {
+        if (data?.desktop) {
           setHeroMedia({
-            desktop: hero.media_url,
-            mobile: hero.mobile_url || hero.media_url,
+            desktop: data.desktop,
+            mobile: data.mobile || data.desktop,
           })
         }
       })
@@ -669,11 +668,11 @@ export default function CirclePage() {
           </h1>
           <p
             style={{
-              fontSize: '0.875rem',
-              color: 'rgba(255,255,255,0.78)',
+              fontSize: '0.75rem',
+              color: 'rgba(255,255,255,0.74)',
               textAlign: 'center',
               lineHeight: 1.55,
-              margin: '0 0 1.75rem',
+              margin: '0 0 1.65rem',
             }}
           >
             Sign in once to unlock all your wedding celebrations and find photos of you automatically.
@@ -763,21 +762,6 @@ export default function CirclePage() {
             </p>
           )}
         </main>
-
-        {/* Bottom Store Badges & Verification Note */}
-        <footer id="mv-store-badges" style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-            <a href="https://apps.apple.com/app/id6796633077" target="_blank" rel="noopener noreferrer">
-              <img src="/app-store-badge.svg" alt="Download on the App Store" style={{ height: '36px', width: 'auto', display: 'block' }} />
-            </a>
-            <a href="https://play.google.com/store/apps/details?id=com.mistyvisuals.mycircle" target="_blank" rel="noopener noreferrer">
-              <img src="/google-play-badge.svg" alt="Get it on Google Play" style={{ height: '36px', width: 'auto', display: 'block' }} />
-            </a>
-          </div>
-          <p style={{ fontSize: '0.75rem', color: 'rgba(255,255,255,0.72)', margin: 0, textAlign: 'center', maxWidth: '580px' }}>
-            Misty Visuals My Circle is a secure private gallery application for wedding guests to access curated celebrations and face-matched photos.
-          </p>
-        </footer>
       </div>
     )
   }
