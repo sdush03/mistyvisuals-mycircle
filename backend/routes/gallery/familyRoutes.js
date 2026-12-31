@@ -457,13 +457,14 @@ module.exports = async function familyRoutes(fastify, opts) {
             prisma.photo.count({
               where: {
                 eventId: event.id,
+                isPrivate: false,
                 OR: [
                   { tabName: { equals: 'Highlights', mode: 'insensitive' } },
                   { exif: { path: ['isHighlight'], equals: true } }
                 ]
               }
             }).catch(() => 0),
-            prisma.photo.count({ where: { eventId: event.id } }).catch(() => 0)
+            prisma.photo.count({ where: { eventId: event.id, isPrivate: false } }).catch(() => 0)
           ]);
 
           highlightsPhotoCount = highlightsResult.status === 'fulfilled' ? highlightsResult.value : 0;

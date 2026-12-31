@@ -52,6 +52,33 @@ export default function CirclePage() {
   const [inviteCodeInput, setInviteCodeInput] = useState('')
   const [joiningCode, setJoiningCode] = useState(false)
   const [joinCodeError, setJoinCodeError] = useState<string | null>(null)
+  const [heroMedia, setHeroMedia] = useState<{ desktop: string; mobile: string }>({
+    desktop: '/sanctuary-bg.webp',
+    mobile: '/sanctuary-bg-mobile.webp',
+  })
+
+  useEffect(() => {
+    if (token) return
+    let cancelled = false
+    fetch(`${apiUrl}/api/website/home`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return
+        const hero = data?.hero
+        if (hero?.media_type === 'image' && hero.media_url) {
+          setHeroMedia({
+            desktop: hero.media_url,
+            mobile: hero.mobile_url || hero.media_url,
+          })
+        }
+      })
+      .catch(() => {
+        // Keep local fallback /sanctuary-bg.webp
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [token])
 
   const handleJoinByCode = async () => {
     const trimmed = inviteCodeInput.trim().toUpperCase()
@@ -536,24 +563,32 @@ export default function CirclePage() {
           padding: '1.75rem clamp(1.25rem, 4vw, 2.5rem)',
           backgroundColor: '#12100e',
           overflow: 'hidden',
-          fontFamily: 'var(--font-jost), Jost, system-ui, sans-serif',
+          fontFamily: 'Montserrat, system-ui, sans-serif',
           color: '#ffffff',
         }}
       >
-        <img
-          src="/sanctuary-bg.webp"
-          alt="Wedding evening celebration"
-          className="pointer-events-none select-none"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
-            objectPosition: 'center 25%',
-            opacity: 0.72,
-          }}
-        />
+        <picture>
+          <source media="(max-width: 767px)" srcSet={heroMedia.mobile} />
+          <img
+            src={heroMedia.desktop}
+            alt="Misty Visuals featured wedding portrait"
+            className="pointer-events-none select-none"
+            onError={() => {
+              if (heroMedia.desktop !== '/sanctuary-bg.webp') {
+                setHeroMedia({ desktop: '/sanctuary-bg.webp', mobile: '/sanctuary-bg-mobile.webp' })
+              }
+            }}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              objectPosition: 'center 30%',
+              opacity: 0.72,
+            }}
+          />
+        </picture>
         <div
           style={{
             position: 'absolute',
@@ -600,16 +635,37 @@ export default function CirclePage() {
         >
           <h1
             style={{
-              fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-              fontSize: 'clamp(1.85rem, 3.6vw, 2.25rem)',
-              fontWeight: 400,
-              lineHeight: 1.12,
-              margin: '0 0 0.75rem',
+              fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
+              margin: '0 0 0.85rem',
               textAlign: 'center',
-              letterSpacing: '-0.01em',
+              textTransform: 'uppercase',
             }}
           >
-            Misty Visuals My Circle
+            <span
+              style={{
+                display: 'block',
+                fontSize: '0.78rem',
+                fontWeight: 400,
+                letterSpacing: '0.28em',
+                color: 'rgba(255,255,255,0.78)',
+                lineHeight: 1.3,
+              }}
+            >
+              Misty Visuals
+            </span>
+            <span
+              style={{
+                display: 'block',
+                fontSize: 'clamp(1.75rem, 3.8vw, 2.25rem)',
+                fontWeight: 400,
+                letterSpacing: '0.16em',
+                lineHeight: 1.15,
+                marginTop: '0.3rem',
+                color: '#ffffff',
+              }}
+            >
+              My Circle
+            </span>
           </h1>
           <p
             style={{
@@ -623,60 +679,12 @@ export default function CirclePage() {
             Sign in once to unlock all your wedding celebrations and find photos of you automatically.
           </p>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <button
-              type="button"
-              onClick={() => setShowLoginModal(true)}
-              style={{
-                width: '100%',
-                padding: '0.88rem 1.15rem',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '0.75rem',
-                fontSize: '0.8125rem',
-                fontWeight: 500,
-                letterSpacing: '0.04em',
-                background: '#ffffff',
-                color: '#1c1a18',
-                border: '1px solid #ffffff',
-                cursor: 'pointer',
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-                <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-              </svg>
-              <span>Continue with Google</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowLoginModal(true)}
-              style={{
-                width: '100%',
-                padding: '0.88rem 1.15rem',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '0.75rem',
-                fontSize: '0.8125rem',
-                fontWeight: 500,
-                letterSpacing: '0.04em',
-                background: 'rgba(255,255,255,0.1)',
-                color: '#ffffff',
-                border: '1px solid rgba(255,255,255,0.28)',
-                cursor: 'pointer',
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 4.17c.66-.81 1.11-1.93.99-3.06-.96.04-2.13.64-2.82 1.45-.6.7-1.13 1.84-.99 2.94.12 0 .24.01.36.01.9 0 2-.62 2.46-1.34z" />
-              </svg>
-              <span>Continue with Apple</span>
-            </button>
-          </div>
+          <GuestLoginFlow
+            variant="inline"
+            isOpen={true}
+            onClose={() => {}}
+            onSuccess={handleLoginSuccess}
+          />
 
           <div
             style={{
@@ -770,12 +778,6 @@ export default function CirclePage() {
             Misty Visuals My Circle is a secure private gallery application for wedding guests to access curated celebrations and face-matched photos.
           </p>
         </footer>
-
-        <GuestLoginFlow
-          isOpen={showLoginModal}
-          onClose={() => setShowLoginModal(false)}
-          onSuccess={handleLoginSuccess}
-        />
       </div>
     )
   }
@@ -787,7 +789,7 @@ export default function CirclePage() {
         minHeight: '100vh',
         background: '#faf8f4',
         color: '#1c1a18',
-        fontFamily: 'var(--font-jost), Jost, system-ui, sans-serif',
+        fontFamily: 'Montserrat, system-ui, sans-serif',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
@@ -876,12 +878,13 @@ export default function CirclePage() {
               flexWrap: 'wrap',
             }}>
               <h1 style={{
-                fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-                fontSize: 'clamp(1.85rem, 3.2vw, 2.6rem)',
+                fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
+                fontSize: 'clamp(1.45rem, 2.5vw, 1.95rem)',
                 fontWeight: 400,
-                letterSpacing: '-0.02em',
+                letterSpacing: '0.12em',
+                textTransform: 'uppercase',
                 margin: 0,
-                lineHeight: 1.1,
+                lineHeight: 1.2,
                 color: '#1c1a18',
               }}>
                 Welcome back, {firstName}
@@ -921,9 +924,11 @@ export default function CirclePage() {
                 width: '100%',
               }}>
                 <h2 style={{
-                  fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-                  fontSize: '1.65rem',
+                  fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
+                  fontSize: '1.25rem',
                   fontWeight: 400,
+                  letterSpacing: '0.1em',
+                  textTransform: 'uppercase',
                   margin: '0 0 0.75rem',
                   color: '#1c1a18'
                 }}>
@@ -1063,11 +1068,12 @@ export default function CirclePage() {
                     }}>
                       <div>
                         <h2 style={{
-                          fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-                          fontSize: 'clamp(1.75rem, 2.6vw, 2.35rem)',
+                          fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
+                          fontSize: 'clamp(1.35rem, 2.2vw, 1.85rem)',
                           fontWeight: 400,
-                          lineHeight: 1.12,
-                          letterSpacing: '-0.015em',
+                          lineHeight: 1.2,
+                          letterSpacing: '0.1em',
+                          textTransform: 'uppercase',
                           margin: '0 0 0.5rem',
                           color: '#1c1a18',
                         }}>
@@ -1095,11 +1101,11 @@ export default function CirclePage() {
                         <div>
                           <span style={{
                             display: 'block',
-                            fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-                            fontSize: '1.6rem',
-                            fontWeight: 500,
+                            fontFamily: 'Montserrat, system-ui, sans-serif',
+                            fontSize: '1.35rem',
+                            fontWeight: 400,
                             color: '#1c1a18',
-                            lineHeight: 1.1,
+                            lineHeight: 1.15,
                             fontVariantNumeric: 'tabular-nums',
                           }}>
                             {(ev.totalPhotoCount ?? 0).toLocaleString()}
@@ -1118,11 +1124,11 @@ export default function CirclePage() {
                         <div>
                           <span style={{
                             display: 'block',
-                            fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-                            fontSize: '1.6rem',
-                            fontWeight: 500,
+                            fontFamily: 'Montserrat, system-ui, sans-serif',
+                            fontSize: '1.35rem',
+                            fontWeight: 400,
                             color: '#1c1a18',
-                            lineHeight: 1.1,
+                            lineHeight: 1.15,
                             fontVariantNumeric: 'tabular-nums',
                           }}>
                             {ev.matchedCount}
@@ -1141,11 +1147,11 @@ export default function CirclePage() {
                         <div>
                           <span style={{
                             display: 'block',
-                            fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-                            fontSize: '1.6rem',
-                            fontWeight: 500,
+                            fontFamily: 'Montserrat, system-ui, sans-serif',
+                            fontSize: '1.35rem',
+                            fontWeight: 400,
                             color: '#1c1a18',
-                            lineHeight: 1.1,
+                            lineHeight: 1.15,
                             fontVariantNumeric: 'tabular-nums',
                           }}>
                             {ev.highlightsPhotoCount ?? 0}
@@ -1320,12 +1326,14 @@ export default function CirclePage() {
 
                       <div style={{ padding: '1.25rem' }}>
                         <h2 style={{
-                          fontFamily: 'var(--font-bodoni), "Bodoni Moda", Georgia, serif',
-                          fontSize: '1.35rem',
+                          fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
+                          fontSize: '1.1rem',
                           fontWeight: 400,
+                          letterSpacing: '0.08em',
+                          textTransform: 'uppercase',
                           color: '#1c1a18',
                           margin: '0 0 0.3rem',
-                          lineHeight: 1.2,
+                          lineHeight: 1.25,
                         }}>
                           {ev.title}
                         </h2>

@@ -1637,54 +1637,88 @@ export default function GuestGalleryPhotos({ params }: Props) {
       const patchPhoto = (item: any) =>
         item.id === photo.id ? { ...item, isPrivate: nextPrivate, isLocked: nextPrivate } : item
 
-      if (viewMode === 'all' && activeAllTab === 'LOCKED' && !nextPrivate && activePhotoIndex !== null) {
-        const nextLockedLength = activePhotosList.filter((item: any) => item.id !== photo.id).length
-        if (nextLockedLength === 0) {
+      const isCurrentlyInLockedTab = viewMode === 'all' && activeAllTab === 'LOCKED'
+      const shouldRemoveFromActiveView = (nextPrivate && !isCurrentlyInLockedTab) || (!nextPrivate && isCurrentlyInLockedTab)
+      if (shouldRemoveFromActiveView && activePhotoIndex !== null) {
+        const nextLen = activePhotosList.filter((item: any) => item.id !== photo.id).length
+        if (nextLen === 0) {
           setActivePhotoIndex(null)
-        } else if (activePhotoIndex >= nextLockedLength) {
-          setActivePhotoIndex(nextLockedLength - 1)
+        } else if (activePhotoIndex >= nextLen) {
+          setActivePhotoIndex(nextLen - 1)
         }
       }
+
+      const photoTabKey = photo.tabName ? String(photo.tabName).trim().toUpperCase() : null
+      const wasInMatched = photos.some((item: any) => item.id === photo.id)
+      const isHighlightPhoto = Boolean(photo.isHighlight || (photoTabKey === 'HIGHLIGHTS'))
 
       setTabCache(prev => {
         const updated: typeof prev = {}
         for (const tabKey of Object.keys(prev)) {
+          const currentList = prev[tabKey]?.photos || []
           if (tabKey === 'LOCKED') {
-            const currentLocked = prev[tabKey]?.photos || []
             updated[tabKey] = nextPrivate
               ? {
                   ...prev[tabKey],
-                  photos: currentLocked.some((item: any) => item.id === photo.id)
-                    ? currentLocked.map(patchPhoto)
-                    : [{ ...photo, isPrivate: true, isLocked: true }, ...currentLocked]
+                  photos: currentList.some((item: any) => item.id === photo.id)
+                    ? currentList.map(patchPhoto)
+                    : [{ ...photo, isPrivate: true, isLocked: true }, ...currentList]
                 }
               : {
                   ...prev[tabKey],
-                  photos: currentLocked.filter((item: any) => item.id !== photo.id)
+                  photos: currentList.filter((item: any) => item.id !== photo.id)
                 }
-          } else {
+          } else if (nextPrivate) {
+            // Locking removes the photo from every non-LOCKED tab immediately
             updated[tabKey] = {
               ...prev[tabKey],
-              photos: (prev[tabKey]?.photos || []).map(patchPhoto)
+              photos: currentList.filter((item: any) => item.id !== photo.id)
             }
+          } else if (tabKey === '' || (photoTabKey && tabKey.trim().toUpperCase() === photoTabKey) || (isHighlightPhoto && tabKey.trim().toUpperCase() === 'HIGHLIGHTS')) {
+            // Unlocking restores the photo into ALL and its matching tab cache if loaded
+            const unlockedItem = { ...photo, isPrivate: false, isLocked: false }
+            updated[tabKey] = {
+              ...prev[tabKey],
+              photos: currentList.some((item: any) => item.id === photo.id)
+                ? currentList.map(patchPhoto)
+                : [unlockedItem, ...currentList]
+            }
+          } else {
+            updated[tabKey] = prev[tabKey]
           }
         }
         return updated
       })
 
-      setPhotos(prev => prev.map(patchPhoto))
-      setFavoritesList(prev => prev.map(patchPhoto))
+      if (nextPrivate) {
+        setPhotos(prev => prev.filter(item => item.id !== photo.id))
+        setFavoritesList(prev => prev.filter(item => item.id !== photo.id))
+        if (wasInMatched) setTotalMatchedPhotos(prev => Math.max(0, prev - 1))
+        setTotalPhotos(prev => Math.max(0, prev - 1))
+      } else {
+        setTotalPhotos(prev => prev + 1)
+      }
+
       setEvent((prev: any) => {
         if (!prev) return prev
-        const currentLockedCount = Number(prev.tabCounts?.['LOCKED'] ?? 0)
+        const nextCounts = { ...(prev.tabCounts || {}) }
+        const delta = nextPrivate ? -1 : 1
+        const currentLockedCount = Number(nextCounts['LOCKED'] ?? 0)
         const nextLockedCount = Math.max(0, currentLockedCount + (nextPrivate ? 1 : -1))
+        nextCounts['LOCKED'] = nextLockedCount
+        nextCounts['LOCKED 🔐'] = nextLockedCount
+        if (typeof nextCounts['ALL'] === 'number') {
+          nextCounts['ALL'] = Math.max(0, nextCounts['ALL'] + delta)
+        }
+        if (photoTabKey && typeof nextCounts[photoTabKey] === 'number') {
+          nextCounts[photoTabKey] = Math.max(0, nextCounts[photoTabKey] + delta)
+        }
+        if (isHighlightPhoto && photoTabKey !== 'HIGHLIGHTS' && typeof nextCounts['HIGHLIGHTS'] === 'number') {
+          nextCounts['HIGHLIGHTS'] = Math.max(0, nextCounts['HIGHLIGHTS'] + delta)
+        }
         return {
           ...prev,
-          tabCounts: {
-            ...(prev.tabCounts || {}),
-            LOCKED: nextLockedCount,
-            'LOCKED 🔐': nextLockedCount
-          }
+          tabCounts: nextCounts
         }
       })
     } catch (err: any) {

@@ -239,7 +239,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         where: { 
           eventId: event.id, 
           tabName: { not: null },
-          ...(!reqIsBrideOrGroom ? { isPrivate: false } : {})
+          isPrivate: false
         },
         _count: {
           _all: true
@@ -255,11 +255,11 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         }
       });
 
-      // Calculate true highlights count (tabName Highlights OR isHighlight: true)
+      // Calculate true highlights count (tabName Highlights OR isHighlight: true) — excluding locked photos
       const highlightsCount = await prisma.photo.count({
         where: {
           eventId: event.id,
-          ...(!reqIsBrideOrGroom ? { isPrivate: false } : {}),
+          isPrivate: false,
           OR: [
             { tabName: { equals: 'Highlights', mode: 'insensitive' } },
             { exif: { path: ['isHighlight'], equals: true } }
@@ -275,7 +275,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       const totalAllCount = await prisma.photo.count({
         where: {
           eventId: event.id,
-          ...(!reqIsBrideOrGroom ? { isPrivate: false } : {}),
+          isPrivate: false,
           NOT: [
             { tabName: { equals: 'Cinema', mode: 'insensitive' } },
             { filename: { endsWith: '.mp4' } },
@@ -623,10 +623,10 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       delete event.fullCode;
       delete event.partialCode;
 
-      // Calculate tab counts & tabs
+      // Calculate tab counts & tabs (locked photos live exclusively in LOCKED tab)
       const activePhotoTabs = await prisma.photo.groupBy({
         by: ['tabName'],
-        where: { eventId: event.id, tabName: { not: null } },
+        where: { eventId: event.id, tabName: { not: null }, isPrivate: false },
         _count: { _all: true }
       });
       const activeTabNames = activePhotoTabs
@@ -637,10 +637,11 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         if (t.tabName) tabCounts[t.tabName.trim().toUpperCase()] = t._count._all;
       });
 
-      // Calculate true highlights count (tabName Highlights OR isHighlight: true)
+      // Calculate true highlights count (tabName Highlights OR isHighlight: true) — excluding locked photos
       const highlightsCount = await prisma.photo.count({
         where: {
           eventId: event.id,
+          isPrivate: false,
           OR: [
             { tabName: { equals: 'Highlights', mode: 'insensitive' } },
             { exif: { path: ['isHighlight'], equals: true } }
@@ -674,10 +675,10 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       }
       event.tabs = allowedTabs;
 
-      // Fetch first page of photos with strict full vs partial access controls:
+      // Fetch first page of photos — locked photos reside exclusively in the LOCKED tab
       const whereClause = {
         eventId: event.id,
-        ...(!isBrideOrGroom ? { isPrivate: false } : {}),
+        isPrivate: false,
       };
 
       if (!hasFullAccess) {
@@ -709,7 +710,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       const totalAllCount = await prisma.photo.count({
         where: {
           ...whereClause,
-          ...(!isBrideOrGroom ? { isPrivate: false } : {})
+          isPrivate: false
         }
       });
       if (hasFullAccess) {
@@ -762,7 +763,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           take: bundleLimit
         }),
         guestId ? prisma.photoLike.findMany({
-          where: { guestId, photo: { eventId: event.id } },
+          where: { guestId, photo: { eventId: event.id, isPrivate: false } },
           include: {
             photo: {
               select: selectClause
@@ -774,7 +775,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           where: {
             eventId: event.id,
             tabName: { in: ['Cinema', 'CINEMA', 'cinema'] },
-            ...(!isBrideOrGroom ? { isPrivate: false } : {}),
+            isPrivate: false,
           },
           select: selectClause,
           orderBy: [{ capturedAt: 'asc' }, { id: 'asc' }],
@@ -855,7 +856,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
             const matchedWhere = {
               id: { in: photoIds },
               eventId: event.id,
-              ...(!isBrideOrGroom ? { isPrivate: false } : {})
+              isPrivate: false
             };
             // Legacy app versions <= 1.2.3 do not paginate MY PHOTOS, so return all matched photos;
             // newer app releases (> 1.2.3) and web paginate from the first 60.
@@ -1137,10 +1138,8 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         }
         whereClause.isPrivate = true;
       } else {
-        // Non-couple / non-admin users never see private photos — enforced server-side
-        if (!isBrideOrGroom) {
-          whereClause.isPrivate = false;
-        }
+        // Locked photos reside exclusively in the LOCKED tab for everyone
+        whereClause.isPrivate = false;
       }
 
       if (isLockedRequest) {
@@ -1412,7 +1411,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
 
       const whereClause = {
         eventId: event.id,
-        ...(!isBrideOrGroom ? { isPrivate: false } : {}),
+        isPrivate: false,
       };
 
       if (isLockedTab) {
@@ -1533,7 +1532,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         // Large galleries (thousands of photos): sample milestones directly in PostgreSQL
         // using ROW_NUMBER() window function so Node.js memory only receives the ~65 rows.
         try {
-          const privateFilter = !isBrideOrGroom ? Prisma.sql`AND is_private = false` : Prisma.empty;
+          const privateFilter = isLockedTab ? Prisma.sql`AND is_private = true` : Prisma.sql`AND is_private = false`;
           let tabSqlFilter;
           if (!isAllTab) {
             if (tabFilter.toLowerCase() === 'highlights') {
@@ -1647,7 +1646,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         }
       });
 
-      const validLikes = likes.filter(like => like.photo && (isBrideOrGroom || !like.photo.isPrivate));
+      const validLikes = likes.filter(like => like.photo && !like.photo.isPrivate);
       const mappedPhotos = validLikes.map(like => {
         const p = like.photo;
         return {

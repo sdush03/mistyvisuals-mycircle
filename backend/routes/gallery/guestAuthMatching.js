@@ -649,7 +649,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       const matchedWhere = {
         id: { in: photoIds },
         eventId,
-        ...(!isBrideOrGroom ? { isPrivate: false } : {})
+        isPrivate: false
       };
 
       const tDbStart = Date.now();
@@ -820,7 +820,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       const searchWhere = {
         id: { in: photoIds },
         eventId,
-        ...(!isBrideOrGroom ? { isPrivate: false } : {})
+        isPrivate: false
       };
 
       const totalMatched = photoIds.length > 0 ? await prisma.photo.count({ where: searchWhere }) : 0;

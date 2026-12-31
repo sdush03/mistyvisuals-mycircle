@@ -26,6 +26,7 @@ interface GuestLoginFlowProps {
   initialProfile?: GuestProfile | null
   eventHasPasscode?: boolean
   circleToken?: string
+  variant?: 'modal' | 'inline'
 }
 
 export function GuestLoginFlow({
@@ -37,8 +38,10 @@ export function GuestLoginFlow({
   initialToken,
   initialProfile,
   eventHasPasscode,
-  circleToken
+  circleToken,
+  variant = 'modal'
 }: GuestLoginFlowProps) {
+  const isInline = variant === 'inline'
   const [showPhoneModal, setShowPhoneModal] = useState(false)
   const [showSelfieCapture, setShowSelfieCapture] = useState(false)
   
@@ -162,15 +165,20 @@ export function GuestLoginFlow({
   // Render Google Sign-in button automatically when container mounts and SDK is ready
   useEffect(() => {
     const google = (window as any).google
-    if (google && googleButtonContainerRef.current && !showPasscodeScreenAfterAuth && isOpen) {
+    if (google && googleButtonContainerRef.current && !showPasscodeScreenAfterAuth && (isOpen || isInline)) {
       initializeGoogleOnce()
       googleButtonContainerRef.current.innerHTML = ''
       google.accounts.id.renderButton(
         googleButtonContainerRef.current,
-        { theme: 'filled_black', size: 'large', width: '280', shape: 'rectangular' }
+        {
+          theme: isInline ? 'outline' : 'filled_black',
+          size: 'large',
+          width: isInline ? '320' : '280',
+          shape: 'rectangular'
+        }
       )
     }
-  }, [isOpen, showPasscodeScreenAfterAuth, googleLoaded])
+  }, [isOpen, isInline, showPasscodeScreenAfterAuth, googleLoaded])
 
   const handleGoogleCredentialResponse = async (response: any) => {
     try {
@@ -189,8 +197,9 @@ export function GuestLoginFlow({
   }
 
 
-  // Lock body scroll when login overlay is active
+  // Lock body scroll when login overlay is active (modal mode only)
   useEffect(() => {
+    if (isInline) return
     if (isOpen) {
       document.body.style.overflow = 'hidden'
     } else {
@@ -199,7 +208,7 @@ export function GuestLoginFlow({
     return () => {
       document.body.style.overflow = ''
     }
-  }, [isOpen])
+  }, [isOpen, isInline])
 
   const authenticateAndContinue = async (oauthToken: string, provider: string, code?: string) => {
     const isCircle = provider === 'circle'
@@ -451,7 +460,45 @@ export function GuestLoginFlow({
         strategy="afterInteractive"
       />
 
-      {/* Main Login Overlay Modal */}
+      {/* Inline mode: render OAuth buttons directly inside parent card (no popup) */}
+      {isInline ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', width: '100%', alignItems: 'center' }}>
+          <div
+            ref={googleButtonContainerRef}
+            style={{ width: '100%', maxWidth: '320px', display: 'flex', justifyContent: 'center', minHeight: '44px' }}
+          />
+          <button
+            type="button"
+            onClick={() => alert('Apple Sign-In is coming soon. Please use Google Sign-In to log in.')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.75rem',
+              width: '100%',
+              maxWidth: '320px',
+              height: '44px',
+              border: '1px solid rgba(255, 255, 255, 0.28)',
+              borderRadius: '4px',
+              padding: '0 1rem',
+              backgroundColor: 'rgba(255, 255, 255, 0.1)',
+              color: '#ffffff',
+              fontFamily: 'inherit',
+              fontSize: '0.8125rem',
+              fontWeight: 500,
+              letterSpacing: '0.04em',
+              cursor: 'pointer',
+              transition: 'all 0.2s ease'
+            }}
+          >
+            <svg style={{ width: '1rem', height: '1rem', fill: 'currentColor' }} viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 4.17c.66-.81 1.11-1.93.99-3.06-.96.04-2.13.64-2.82 1.45-.6.7-1.13 1.84-.99 2.94.12 0 .24.01.36.01.9 0 2-.62 2.46-1.34z"/>
+            </svg>
+            <span>Continue with Apple</span>
+          </button>
+        </div>
+      ) : (
+      /* Main Login Overlay Modal */
       <div 
         style={{
           position: 'absolute',
@@ -672,6 +719,7 @@ export function GuestLoginFlow({
           )}
         </div>
       </div>
+      )}
 
       {/* Phone Number Modal */}
       {showPhoneModal && (
