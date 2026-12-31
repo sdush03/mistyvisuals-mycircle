@@ -206,3 +206,8 @@ button.btn-pill {
     app-region: no-drag;
   }
 }
+
+/* Hide the global footer only on the logged-out Sanctuary login page */
+main:has(.mv-sanctuary) > footer {
+  display: none !important;
+}

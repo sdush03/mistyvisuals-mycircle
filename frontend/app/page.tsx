@@ -52,6 +52,7 @@ export default function CirclePage() {
   const [inviteCodeInput, setInviteCodeInput] = useState('')
   const [joiningCode, setJoiningCode] = useState(false)
   const [joinCodeError, setJoinCodeError] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
   const [heroMedia, setHeroMedia] = useState<{ desktop: string; mobile: string }>({
     desktop: '/sanctuary-bg.webp',
     mobile: '/sanctuary-bg-mobile.webp',
@@ -543,7 +544,25 @@ export default function CirclePage() {
     return null
   }
 
-  const totalMatchedAcrossEvents = events.reduce((sum, ev) => sum + (ev.matchedCount || 0), 0)
+  const getMonogram = (title: string): string => {
+    const cleaned = title.replace(/['’]s\b/gi, '').replace(/&/g, ' ').trim()
+    const words = cleaned.split(/\s+/).filter(Boolean)
+    if (words.length === 0) return 'M'
+    if (words.length === 1) return words[0][0].toUpperCase()
+    if (words.length === 2) return `${words[0][0].toUpperCase()} & ${words[1][0].toUpperCase()}`
+    return `${words[0][0].toUpperCase()}${words[1][0].toUpperCase()}`
+  }
+
+  const isAnyAdmin = events.some((ev) => ev.isUniversalAdmin || ev.guestInfo?.isUniversalAdmin)
+  const filteredEvents = searchQuery.trim()
+    ? events.filter((ev) => {
+        const q = searchQuery.trim().toLowerCase()
+        return (
+          ev.title.toLowerCase().includes(q) ||
+          formatEventDate(ev.date).toLowerCase().includes(q)
+        )
+      })
+    : events
   const firstName = (profile?.name || '').trim().split(/\s+/)[0] || 'Friend'
 
   // ── Full-Bleed Sanctuary Login Screen (Logged Out) ──
@@ -771,7 +790,7 @@ export default function CirclePage() {
       className="force-light"
       style={{
         minHeight: '100vh',
-        background: '#faf8f4',
+        background: '#fbfaf8',
         color: '#1c1a18',
         fontFamily: 'Montserrat, system-ui, sans-serif',
         display: 'flex',
@@ -784,41 +803,56 @@ export default function CirclePage() {
       <header style={{
         width: '100%',
         background: '#ffffff',
-        borderBottom: '1px solid #ded9cf',
+        borderBottom: '1px solid #ece8e0',
         zIndex: 10,
       }}>
         <div style={{
           maxWidth: '1240px',
           margin: '0 auto',
-          display: 'flex',
-          justifyContent: 'space-between',
+          display: 'grid',
+          gridTemplateColumns: '1fr auto 1fr',
           alignItems: 'center',
-          padding: '1.25rem clamp(1rem, 3vw, 2.25rem)',
+          padding: '1rem clamp(1rem, 3vw, 2.25rem)',
+          gap: '0.75rem',
         }}>
-          <a href="https://www.mistyvisuals.com" target="_blank" rel="noopener noreferrer" style={{ display: 'block' }}>
+          <a href="https://www.mistyvisuals.com" target="_blank" rel="noopener noreferrer" style={{ display: 'inline-block', justifySelf: 'start' }}>
             <img 
               src="/logo_black.png" 
               alt="Misty Visuals" 
-              style={{ height: '38px', width: 'auto', display: 'block', opacity: 1 }} 
+              style={{ height: '32px', width: 'auto', display: 'block', opacity: 1 }} 
             />
           </a>
 
-          {token && profile && (
-            <UserAvatarDropdown
-              selfieUrl={selfieUrl}
-              onProfileClick={openProfile}
-              onLogoutClick={handleLogout}
-              darkTheme={false}
-            />
-          )}
+          <span style={{
+            fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+            fontSize: '18px',
+            fontWeight: 500,
+            letterSpacing: '0.06em',
+            color: '#1c1a18',
+            justifySelf: 'center',
+            whiteSpace: 'nowrap',
+          }}>
+            MyCircle
+          </span>
+
+          <div style={{ justifySelf: 'end' }}>
+            {token && profile && (
+              <UserAvatarDropdown
+                selfieUrl={selfieUrl}
+                onProfileClick={openProfile}
+                onLogoutClick={handleLogout}
+                darkTheme={false}
+              />
+            )}
+          </div>
         </div>
       </header>
 
-      {/* ── Main Content Container (Editorial Monograph Split) ── */}
+      {/* ── Main Content Container (Soft Serif Fine-Art) ── */}
       <main style={{
         width: '100%',
-        maxWidth: '1240px',
-        padding: 'clamp(1.5rem, 4vw, 2.75rem) clamp(1rem, 3vw, 2.25rem) 3rem',
+        maxWidth: '1160px',
+        padding: 'clamp(1.75rem, 4vw, 2.75rem) clamp(1rem, 3vw, 2.25rem) 3.5rem',
         flex: 1,
         display: 'flex',
         flexDirection: 'column',
@@ -833,16 +867,16 @@ export default function CirclePage() {
             flex: 1,
           }}>
             <div className="spinner" style={{
-              width: '32px',
-              height: '32px',
-              border: '2px solid #ded9cf',
-              borderTop: '2px solid #1c1a18',
+              width: '28px',
+              height: '28px',
+              border: '1.5px solid #e6e1d7',
+              borderTop: '1.5px solid #1c1a18',
               borderRadius: '50%',
               animation: 'spin 1.2s linear infinite',
-              marginBottom: '1.25rem'
+              marginBottom: '1rem'
             }}></div>
-            <p style={{ color: '#5c564f', fontSize: '0.75rem', letterSpacing: '0.12em', textTransform: 'uppercase', margin: 0 }}>
-              Loading memories...
+            <p style={{ color: '#827b71', fontSize: '0.75rem', letterSpacing: '0.04em', margin: 0 }}>
+              Loading galleries…
             </p>
             <style jsx>{`
               @keyframes spin {
@@ -852,36 +886,71 @@ export default function CirclePage() {
             `}</style>
           </div>
         ) : (
-          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
-            {/* Welcome Row */}
+          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+            {/* Centered Quiet Greeting */}
             <div style={{
+              textAlign: 'center',
               display: 'flex',
-              alignItems: 'flex-end',
-              justifyContent: 'space-between',
-              gap: '0.75rem 1.5rem',
-              flexWrap: 'wrap',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '0.45rem',
             }}>
               <h1 style={{
-                fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
-                fontSize: 'clamp(1.45rem, 2.5vw, 1.95rem)',
+                fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                fontSize: 'clamp(1.45rem, 2.2vw, 1.65rem)',
                 fontWeight: 400,
-                letterSpacing: '0.12em',
-                textTransform: 'uppercase',
+                letterSpacing: '0.01em',
                 margin: 0,
                 lineHeight: 1.2,
                 color: '#1c1a18',
               }}>
                 Welcome back, {firstName}
               </h1>
-              {events.length > 0 && (
-                <p style={{
-                  margin: 0,
-                  fontSize: '0.875rem',
-                  color: '#5c564f',
+              {isAnyAdmin && (
+                <span style={{
+                  fontSize: '11px',
+                  fontWeight: 400,
+                  letterSpacing: '0.04em',
+                  color: '#827b71',
                 }}>
-                  {events.length} celebration{events.length > 1 ? 's' : ''} unlocked
-                  {totalMatchedAcrossEvents > 0 ? ` · ${totalMatchedAcrossEvents} photos matched to your face` : ''}
-                </p>
+                  Admin access
+                </span>
+              )}
+
+              {events.length > 12 && (
+                <div style={{ marginTop: '0.85rem', width: '100%', maxWidth: '300px', position: 'relative' }}>
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search celebrations…"
+                    aria-label="Search celebrations"
+                    style={{
+                      width: '100%',
+                      padding: '0.55rem 0.9rem 0.55rem 2.15rem',
+                      background: '#ffffff',
+                      border: '1px solid #e3ddd3',
+                      borderRadius: '3px',
+                      color: '#1c1a18',
+                      fontSize: '12px',
+                      fontFamily: 'Montserrat, system-ui, sans-serif',
+                      outline: 'none',
+                    }}
+                  />
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="#8c857b"
+                    strokeWidth="1.75"
+                    aria-hidden="true"
+                    style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
+                  >
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="M21 21l-4.35-4.35" />
+                  </svg>
+                </div>
               )}
             </div>
 
@@ -890,9 +959,10 @@ export default function CirclePage() {
                 background: '#fff5f5',
                 border: '1px solid #feb2b2',
                 color: '#c53030',
-                padding: '0.85rem 1rem',
-                fontSize: '0.8125rem',
+                padding: '0.75rem 1rem',
+                fontSize: '0.75rem',
                 width: '100%',
+                textAlign: 'center',
               }}>
                 {error}
               </div>
@@ -902,327 +972,172 @@ export default function CirclePage() {
             {events.length === 0 ? (
               <div style={{
                 textAlign: 'center',
-                padding: '4.5rem 2rem',
+                padding: '4rem 2rem',
                 background: '#ffffff',
-                border: '1px dashed #c8c1b4',
+                border: '1px dashed #dcd6cb',
                 width: '100%',
               }}>
                 <h2 style={{
-                  fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
-                  fontSize: '1.25rem',
+                  fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                  fontSize: '21px',
                   fontWeight: 400,
-                  letterSpacing: '0.1em',
-                  textTransform: 'uppercase',
-                  margin: '0 0 0.75rem',
+                  margin: '0 0 0.5rem',
                   color: '#1c1a18'
                 }}>
-                  No celebrations unlocked yet
+                  No galleries yet
                 </h2>
-                <p style={{ color: '#5c564f', fontSize: '0.875rem', lineHeight: 1.6, margin: '0 auto', maxWidth: '46ch' }}>
-                  Enter a 6-character invite code below or open a direct wedding link shared by the couple to gather it here.
+                <p style={{ color: '#827b71', fontSize: '12px', lineHeight: 1.6, margin: '0 auto', maxWidth: '44ch' }}>
+                  Enter a 6-character invite code below or open a direct wedding link shared by the couple.
                 </p>
               </div>
-            ) : events.length === 1 ? (
-              /* ── 1-Gallery Editorial Monograph Split ── */
-              (() => {
-                const ev = events[0]
-                const roleLabel = getRoleBadgeLabel(ev)
-                return (
-                  <article className="mv-monograph-split" style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1.35fr 1fr',
-                    background: '#ffffff',
-                    border: '1px solid #ded9cf',
-                    width: '100%',
-                  }}>
-                    <div
+            ) : events.length <= 5 ? (
+              /* ── 1–5 Galleries Vertical Soft Serif Fine-Art View ── */
+              <div style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: '3.25rem',
+                width: '100%',
+              }}>
+                {events.map((ev) => {
+                  const roleLabel = !isAnyAdmin ? getRoleBadgeLabel(ev) : null
+                  return (
+                    <article
+                      key={ev.id}
                       onClick={() => handleEnterEventGallery(ev)}
-                      className="mv-monograph-media"
                       style={{
-                        position: 'relative',
-                        minHeight: '460px',
-                        overflow: 'hidden',
-                        background: '#1c1a18',
+                        maxWidth: '780px',
+                        width: '100%',
+                        textAlign: 'center',
                         cursor: 'pointer',
                       }}
+                      className="story-card"
                     >
-                      {ev.coverPhotoUrl || ev.coverPhotoSquareUrl ? (
-                        <img
-                          src={ev.coverPhotoUrl || ev.coverPhotoSquareUrl || ''}
-                          alt={ev.title}
-                          style={{
+                      <div style={{
+                        aspectRatio: '16/10',
+                        width: '100%',
+                        overflow: 'hidden',
+                        background: '#f3f0ea',
+                        marginBottom: '1.15rem',
+                      }} className="cover-container">
+                        {ev.coverPhotoUrl || ev.coverPhotoSquareUrl ? (
+                          <img
+                            src={ev.coverPhotoUrl || ev.coverPhotoSquareUrl || ''}
+                            alt={ev.title}
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover',
+                              objectPosition: 'center 25%',
+                              display: 'block',
+                              transition: 'transform 0.6s cubic-bezier(0.22, 1, 0.36, 1)',
+                            }}
+                            className="cover-img"
+                          />
+                        ) : (
+                          <div style={{
                             width: '100%',
                             height: '100%',
-                            objectFit: 'cover',
-                            objectPosition: 'center 25%',
-                            display: 'block',
-                            transition: 'transform 0.6s cubic-bezier(0.22, 1, 0.36, 1)',
-                          }}
-                          className="cover-img"
-                        />
-                      ) : (
-                        <div style={{
-                          width: '100%',
-                          height: '100%',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: 'rgba(255,255,255,0.4)',
-                        }}>
-                          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
-                            <rect x="3" y="5" width="18" height="14" rx="2" />
-                            <circle cx="8.5" cy="10" r="1.5" />
-                            <path d="M21 15l-5-5L5 19" />
-                          </svg>
-                        </div>
-                      )}
-
-                      {roleLabel && (
-                        <span style={{
-                          position: 'absolute',
-                          top: '1.15rem',
-                          left: '1.15rem',
-                          background: 'rgba(255,255,255,0.94)',
-                          color: '#1c1a18',
-                          padding: '0.38rem 0.72rem',
-                          fontSize: '0.6875rem',
-                          fontWeight: 600,
-                          letterSpacing: '0.12em',
-                          textTransform: 'uppercase',
-                        }}>
-                          {roleLabel}
-                        </span>
-                      )}
-
-                      {ev.allowDownloads === false && !ev.isUniversalAdmin && !ev.guestInfo?.isUniversalAdmin && (
-                        <span style={{
-                          position: 'absolute',
-                          top: '1.15rem',
-                          right: '1.15rem',
-                          background: 'rgba(20,18,16,0.82)',
-                          color: '#fbbf24',
-                          padding: '0.38rem 0.72rem',
-                          fontSize: '0.6875rem',
-                          fontWeight: 600,
-                          letterSpacing: '0.1em',
-                          textTransform: 'uppercase',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.35rem',
-                        }}>
-                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                            <rect x="3" y="11" width="18" height="11" rx="2" />
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                          </svg>
-                          App Only
-                        </span>
-                      )}
-
-                      {ev.matchedCount > 0 && (
-                        <span style={{
-                          position: 'absolute',
-                          bottom: '1.15rem',
-                          left: '1.15rem',
-                          background: 'rgba(20,18,16,0.8)',
-                          backdropFilter: 'blur(8px)',
-                          color: '#ffffff',
-                          padding: '0.45rem 0.8rem',
-                          fontSize: '0.6875rem',
-                          fontWeight: 500,
-                          letterSpacing: '0.12em',
-                          textTransform: 'uppercase',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.4rem',
-                        }}>
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                            <path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6z" />
-                          </svg>
-                          {ev.matchedCount} Matched Photo{ev.matchedCount > 1 ? 's' : ''}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="mv-monograph-dossier" style={{
-                      padding: 'clamp(1.5rem, 3vw, 2.35rem)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      gap: '1.5rem',
-                    }}>
-                      <div>
-                        <h2 style={{
-                          fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
-                          fontSize: 'clamp(1.35rem, 2.2vw, 1.85rem)',
-                          fontWeight: 400,
-                          lineHeight: 1.2,
-                          letterSpacing: '0.1em',
-                          textTransform: 'uppercase',
-                          margin: '0 0 0.5rem',
-                          color: '#1c1a18',
-                        }}>
-                          {ev.title}
-                        </h2>
-                        <p style={{
-                          fontSize: '0.75rem',
-                          letterSpacing: '0.14em',
-                          textTransform: 'uppercase',
-                          color: '#5c564f',
-                          margin: 0,
-                        }}>
-                          {formatEventDate(ev.date)}{ev.stage ? ` · ${ev.stage}` : ''}
-                        </p>
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: '#a1998c',
+                            fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                            fontStyle: 'italic',
+                            fontSize: '30px',
+                            letterSpacing: '0.06em',
+                          }}>
+                            {getMonogram(ev.title)}
+                          </div>
+                        )}
                       </div>
 
-                      <div style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(3, 1fr)',
-                        borderTop: '1px solid #ded9cf',
-                        borderBottom: '1px solid #ded9cf',
-                        padding: '1.1rem 0',
-                        gap: '0.75rem',
+                      <h2 style={{
+                        fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                        fontSize: 'clamp(1.5rem, 2.5vw, 1.85rem)',
+                        fontWeight: 500,
+                        lineHeight: 1.2,
+                        margin: '0 0 0.35rem',
+                        color: '#1c1a18',
                       }}>
-                        <div>
-                          <span style={{
-                            display: 'block',
-                            fontFamily: 'Montserrat, system-ui, sans-serif',
-                            fontSize: '1.35rem',
-                            fontWeight: 400,
-                            color: '#1c1a18',
-                            lineHeight: 1.15,
-                            fontVariantNumeric: 'tabular-nums',
-                          }}>
-                            {(ev.totalPhotoCount ?? 0).toLocaleString()}
-                          </span>
-                          <span style={{
-                            display: 'block',
-                            fontSize: '0.6875rem',
-                            letterSpacing: '0.08em',
-                            textTransform: 'uppercase',
-                            color: '#756e65',
-                            marginTop: '0.25rem',
-                          }}>
-                            Photographs
-                          </span>
-                        </div>
-                        <div>
-                          <span style={{
-                            display: 'block',
-                            fontFamily: 'Montserrat, system-ui, sans-serif',
-                            fontSize: '1.35rem',
-                            fontWeight: 400,
-                            color: '#1c1a18',
-                            lineHeight: 1.15,
-                            fontVariantNumeric: 'tabular-nums',
-                          }}>
-                            {ev.matchedCount}
-                          </span>
-                          <span style={{
-                            display: 'block',
-                            fontSize: '0.6875rem',
-                            letterSpacing: '0.08em',
-                            textTransform: 'uppercase',
-                            color: '#756e65',
-                            marginTop: '0.25rem',
-                          }}>
-                            My Photos
-                          </span>
-                        </div>
-                        <div>
-                          <span style={{
-                            display: 'block',
-                            fontFamily: 'Montserrat, system-ui, sans-serif',
-                            fontSize: '1.35rem',
-                            fontWeight: 400,
-                            color: '#1c1a18',
-                            lineHeight: 1.15,
-                            fontVariantNumeric: 'tabular-nums',
-                          }}>
-                            {ev.highlightsPhotoCount ?? 0}
-                          </span>
-                          <span style={{
-                            display: 'block',
-                            fontSize: '0.6875rem',
-                            letterSpacing: '0.08em',
-                            textTransform: 'uppercase',
-                            color: '#756e65',
-                            marginTop: '0.25rem',
-                          }}>
-                            Highlights
-                          </span>
-                        </div>
-                      </div>
+                        {ev.title}
+                      </h2>
+                      <p style={{
+                        fontSize: '12.5px',
+                        fontWeight: 500,
+                        letterSpacing: '0.06em',
+                        color: '#5c564f',
+                        margin: 0,
+                      }}>
+                        {formatEventDate(ev.date)}
+                        {roleLabel ? ` · ${roleLabel}` : ''}
+                      </p>
+                      {(ev.totalPhotoCount || ev.matchedCount > 0) && (
+                        <p style={{
+                          fontSize: '11.5px',
+                          color: '#827b71',
+                          margin: '0.3rem 0 0',
+                        }}>
+                          {ev.totalPhotoCount ? `${ev.totalPhotoCount.toLocaleString()} photographs` : ''}
+                          {ev.totalPhotoCount && ev.matchedCount > 0 ? ' · ' : ''}
+                          {ev.matchedCount > 0 ? `${ev.matchedCount} matched to you` : ''}
+                        </p>
+                      )}
 
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-                        <button
-                          type="button"
-                          onClick={() => handleEnterEventGallery(ev)}
-                          style={{
-                            width: '100%',
-                            padding: '0.95rem 1.5rem',
-                            background: '#1c1a18',
-                            color: '#ffffff',
-                            border: '1px solid #1c1a18',
-                            fontSize: '0.75rem',
-                            fontWeight: 500,
-                            letterSpacing: '0.16em',
-                            textTransform: 'uppercase',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Open Full Gallery
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleEnterEventGallery(ev)}
-                          style={{
-                            width: '100%',
-                            padding: '0.92rem 1.5rem',
-                            background: 'transparent',
-                            color: '#1c1a18',
-                            border: '1px solid #c8c1b4',
-                            fontSize: '0.75rem',
-                            fontWeight: 500,
-                            letterSpacing: '0.15em',
-                            textTransform: 'uppercase',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {ev.matchedCount > 0 ? `View My ${ev.matchedCount} Matched Photos` : 'Explore Your Gallery'}
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                )
-              })()
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleEnterEventGallery(ev)
+                        }}
+                        style={{
+                          marginTop: '1.15rem',
+                          padding: '0.62rem 1.75rem',
+                          background: 'transparent',
+                          color: '#1c1a18',
+                          border: '1px solid #1c1a18',
+                          fontSize: '11px',
+                          fontWeight: 500,
+                          letterSpacing: '0.1em',
+                          textTransform: 'uppercase',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Enter Gallery
+                      </button>
+                    </article>
+                  )
+                })}
+              </div>
+            ) : filteredEvents.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '3rem 1rem', color: '#827b71', fontSize: '12.5px' }}>
+                No celebrations matching &ldquo;{searchQuery}&rdquo;.
+              </div>
             ) : (
-              /* ── Multi-Gallery Editorial Grid ── */
+              /* ── Multi-Gallery Soft Serif Borderless Grid ── */
               <div style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(3, 1fr)',
-                gap: '1.75rem',
+                gap: '32px 26px',
                 width: '100%',
               }} className="stories-grid">
-                {events.map((ev) => {
-                  const roleLabel = getRoleBadgeLabel(ev)
+                {filteredEvents.map((ev) => {
+                  const roleLabel = !isAnyAdmin ? getRoleBadgeLabel(ev) : null
                   return (
                     <article
                       key={ev.id}
                       onClick={() => handleEnterEventGallery(ev)}
                       style={{
                         cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        background: '#ffffff',
-                        border: '1px solid #ded9cf',
-                        transition: 'border-color 0.2s ease, transform 0.25s ease',
+                        textAlign: 'center',
                       }}
                       className="story-card"
                     >
                       <div style={{
                         aspectRatio: '3/2',
                         overflow: 'hidden',
-                        background: '#f0ede6',
+                        background: '#f3f0ea',
+                        marginBottom: '10px',
                         position: 'relative',
                       }} className="cover-container">
                         {ev.coverPhotoSquareUrl || ev.coverPhotoUrl ? (
@@ -1233,7 +1148,7 @@ export default function CirclePage() {
                               width: '100%',
                               height: '100%',
                               objectFit: 'cover',
-                              transition: 'transform 0.4s ease-out',
+                              transition: 'transform 0.5s ease-out',
                               display: 'block',
                             }}
                             className="cover-img"
@@ -1245,94 +1160,36 @@ export default function CirclePage() {
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            color: '#b5afa5',
+                            color: '#a1998c',
+                            fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                            fontStyle: 'italic',
+                            fontSize: '22px',
+                            letterSpacing: '0.06em',
                           }}>
-                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
-                              <rect x="3" y="5" width="18" height="14" rx="2" />
-                              <circle cx="8.5" cy="10" r="1.5" />
-                              <path d="M21 15l-5-5L5 19" />
-                            </svg>
+                            {getMonogram(ev.title)}
                           </div>
                         )}
-
-                        {roleLabel && (
-                          <span style={{
-                            position: 'absolute',
-                            top: '0.75rem',
-                            left: '0.75rem',
-                            background: 'rgba(255,255,255,0.94)',
-                            color: '#1c1a18',
-                            fontWeight: 600,
-                            fontSize: '0.6875rem',
-                            letterSpacing: '0.1em',
-                            textTransform: 'uppercase',
-                            padding: '0.3rem 0.6rem',
-                          }}>
-                            {roleLabel}
-                          </span>
-                        )}
-
-                        {ev.allowDownloads === false && !ev.isUniversalAdmin && !ev.guestInfo?.isUniversalAdmin && (
-                          <span style={{
-                            position: 'absolute',
-                            top: '0.75rem',
-                            right: '0.75rem',
-                            background: 'rgba(20,18,16,0.82)',
-                            color: '#fbbf24',
-                            fontWeight: 600,
-                            fontSize: '0.6875rem',
-                            letterSpacing: '0.08em',
-                            textTransform: 'uppercase',
-                            padding: '0.3rem 0.6rem',
-                          }}>
-                            App Only
-                          </span>
-                        )}
-
-                        {ev.matchedCount > 0 && (
-                          <span style={{
-                            position: 'absolute',
-                            bottom: '0.75rem',
-                            right: '0.75rem',
-                            background: 'rgba(20,18,16,0.8)',
-                            backdropFilter: 'blur(4px)',
-                            color: '#ffffff',
-                            fontWeight: 500,
-                            fontSize: '0.6875rem',
-                            letterSpacing: '0.08em',
-                            textTransform: 'uppercase',
-                            padding: '0.35rem 0.65rem',
-                          }}>
-                            {ev.matchedCount} Matched
-                          </span>
-                        )}
                       </div>
 
-                      <div style={{ padding: '1.25rem' }}>
-                        <h2 style={{
-                          fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
-                          fontSize: '1.1rem',
-                          fontWeight: 400,
-                          letterSpacing: '0.08em',
-                          textTransform: 'uppercase',
-                          color: '#1c1a18',
-                          margin: '0 0 0.3rem',
-                          lineHeight: 1.25,
-                        }}>
-                          {ev.title}
-                        </h2>
-                        <p style={{
-                          fontSize: '0.75rem',
-                          fontWeight: 400,
-                          letterSpacing: '0.1em',
-                          textTransform: 'uppercase',
-                          color: '#5c564f',
-                          margin: 0,
-                        }}>
-                          {formatEventDate(ev.date)}
-                          {ev.totalPhotoCount ? ` · ${ev.totalPhotoCount.toLocaleString()} Photos` : ''}
-                        </p>
-                      </div>
+                      <h2 style={{
+                        fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                        fontSize: '17px',
+                        fontWeight: 500,
+                        color: '#1c1a18',
+                        margin: '0 0 2px',
+                        lineHeight: 1.25,
+                      }}>
+                        {ev.title}
+                      </h2>
+                      <p style={{
+                        fontSize: '11px',
+                        fontWeight: 400,
+                        color: '#877f74',
+                        margin: 0,
+                      }}>
+                        {formatEventDate(ev.date)}
+                        {roleLabel ? ` · ${roleLabel}` : ''}
+                      </p>
                     </article>
                   )
                 })}
@@ -1468,37 +1325,6 @@ export default function CirclePage() {
           </div>
         )}
       </main>
-      
-      {/* ── Footer / App Info (Required for Google Verification) ── */}
-      <footer style={{
-        width: '100%',
-        borderTop: '1px solid #ded9cf',
-        background: '#ffffff',
-        padding: '2.25rem clamp(1rem, 3vw, 2.25rem)',
-        textAlign: 'center',
-      }}>
-        <p style={{
-          fontSize: '0.75rem',
-          color: '#1c1a18',
-          fontWeight: 500,
-          letterSpacing: '0.1em',
-          textTransform: 'uppercase',
-          margin: 0
-        }}>
-          Misty Visuals My Circle
-        </p>
-        <p style={{
-          fontSize: '0.8125rem',
-          color: '#5c564f',
-          maxWidth: '640px',
-          lineHeight: 1.55,
-          margin: '0.4rem auto 0'
-        }}>
-          Misty Visuals My Circle is a secure private gallery application that allows wedding guests to easily access their photos, view curated event galleries, and download high-quality images captured during the wedding celebrations.
-        </p>
-      </footer>
-
-      
 
       {/* ── My Profile Modal (Linen Aesthetic) ── */}
       {showProfileModal && profile && (

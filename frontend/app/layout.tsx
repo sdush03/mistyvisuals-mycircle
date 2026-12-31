@@ -1,13 +1,14 @@
 import './globals.css'
 import type { Metadata } from 'next'
-import { Bodoni_Moda, Jost } from 'next/font/google'
+import { Cormorant_Garamond, Jost } from 'next/font/google'
 import ScrollRestoration from '@/components/ScrollRestoration'
 import LayoutWrapper from '@/components/LayoutWrapper'
 
-const bodoniModa = Bodoni_Moda({
+const cormorant = Cormorant_Garamond({
   subsets: ['latin'],
-  weight: ['400', '500', '600'],
-  variable: '--font-bodoni',
+  weight: ['400', '500'],
+  style: ['normal', 'italic'],
+  variable: '--font-cormorant',
   display: 'swap',
 })
 
@@ -45,7 +46,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${bodoniModa.variable} ${jost.variable}`} style={{ colorScheme: 'light' }}>
+    <html lang="en" className={`${cormorant.variable} ${jost.variable}`} style={{ colorScheme: 'light' }}>
       <body className="bg-[var(--background)] text-[var(--foreground)]">
         <ScrollRestoration />
         <LayoutWrapper>
