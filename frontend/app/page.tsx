@@ -1258,7 +1258,6 @@ export default function CirclePage() {
               gridTemplateColumns: '1.2fr 1fr',
               gap: '1.25rem',
               width: '100%',
-              fontFamily: 'Arial, Helvetica, sans-serif',
             }}>
               <div style={{
                 background: '#ffffff',
@@ -1271,8 +1270,7 @@ export default function CirclePage() {
                 flexWrap: 'wrap',
               }}>
                 <div>
-                    <h3 style={{
-                    fontFamily: 'inherit',
+                  <h3 style={{
                     fontSize: '0.8125rem',
                     fontWeight: 600,
                     letterSpacing: '0.08em',
@@ -1312,7 +1310,6 @@ export default function CirclePage() {
                       border: '1px solid #c8c1b4',
                       background: '#faf8f4',
                       color: '#1c1a18',
-                      fontFamily: 'inherit',
                       fontSize: '0.8125rem',
                       fontWeight: 600,
                       letterSpacing: '0.2em',
@@ -1328,7 +1325,6 @@ export default function CirclePage() {
                       background: '#1c1a18',
                       color: '#ffffff',
                       border: '1px solid #1c1a18',
-                      fontFamily: 'inherit',
                       fontSize: '0.75rem',
                       fontWeight: 500,
                       letterSpacing: '0.14em',
@@ -1359,7 +1355,6 @@ export default function CirclePage() {
               }}>
                 <div>
                   <h3 style={{
-                    fontFamily: 'inherit',
                     fontSize: '0.8125rem',
                     fontWeight: 600,
                     letterSpacing: '0.08em',
