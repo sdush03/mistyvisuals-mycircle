@@ -184,6 +184,7 @@ const PUBLIC_API_PATHS = new Set([
   '/api/app-config/banner.svg',
   '/api/app-config/banner.jpg',
   '/api/app-config/banner.png',
+  '/api/hero-photo',
   '/api/webhooks/meta',
   '/auth/login',
   '/auth/logout',
@@ -597,6 +598,37 @@ fastify.get('/api/app-config/banner.png', async (req, reply) => {
   reply.header('Content-Type', 'image/png');
   reply.header('Cache-Control', 'public, max-age=86400');
   return reply.send(pngBuffer);
+});
+
+let heroPhotoCache = { data: null, expiresAt: 0 };
+
+fastify.get('/api/hero-photo', async (req, reply) => {
+  const now = Date.now();
+  if (heroPhotoCache.data && now < heroPhotoCache.expiresAt) {
+    reply.header('Cache-Control', 'public, max-age=300');
+    return reply.send(heroPhotoCache.data);
+  }
+
+  try {
+    const res = await fetch('https://www.mistyvisuals.com/api/website/home');
+    if (res.ok) {
+      const json = await res.json();
+      const hero = json?.hero;
+      if (hero?.media_type === 'image' && hero.media_url) {
+        const payload = {
+          desktop: hero.media_url,
+          mobile: hero.mobile_url || hero.media_url,
+        };
+        heroPhotoCache = { data: payload, expiresAt: now + 5 * 60 * 1000 };
+        reply.header('Cache-Control', 'public, max-age=300');
+        return reply.send(payload);
+      }
+    }
+  } catch (err) {
+    req.log.warn(`Failed to fetch hero photo: ${err.message}`);
+  }
+
+  return reply.send({ desktop: null, mobile: null });
 });
 
 /* ===================== START ===================== */

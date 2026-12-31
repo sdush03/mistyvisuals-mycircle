@@ -937,10 +937,10 @@ module.exports = async function familyRoutes(fastify, opts) {
       if (!signatureVerified) {
         try {
           const decoded = fastify.jwt.verify(token);
-          if (decoded.role === 'guest' && decoded.email) {
-            authedEmail = decoded.email;
-          } else if (decoded.role === 'family' && decoded.email) {
-            authedEmail = decoded.email;
+          if (decoded.isUniversalAdmin) {
+            isAdmin = true;
+          } else if ((decoded.role === 'guest' || decoded.role === 'family') && decoded.email) {
+            authedEmail = String(decoded.email).trim().toLowerCase();
           } else {
             return reply.code(403).send({ error: 'Access denied' });
           }
@@ -965,9 +965,9 @@ module.exports = async function familyRoutes(fastify, opts) {
         : null;
 
       let matchedUser = null;
-      if (userById && userById.email === authedEmail) {
+      if (userById && userById.email && userById.email.trim().toLowerCase() === authedEmail) {
         matchedUser = userById;
-      } else if (userByGuest && userByGuest.email === authedEmail) {
+      } else if (userByGuest && userByGuest.email && userByGuest.email.trim().toLowerCase() === authedEmail) {
         matchedUser = userByGuest;
       }
 

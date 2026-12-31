@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import Script from 'next/script'
 import { useRouter } from 'next/navigation'
 import { CameraCaptureModal } from '@/components/CameraCaptureModal'
@@ -57,9 +57,11 @@ export default function CirclePage() {
     desktop: '/sanctuary-bg.webp',
     mobile: '/sanctuary-bg-mobile.webp',
   })
+  const heroFetchedRef = useRef(false)
 
   useEffect(() => {
-    if (token) return
+    if (loading || token || heroFetchedRef.current) return
+    heroFetchedRef.current = true
     let cancelled = false
     fetch('/api/hero-photo')
       .then((res) => (res.ok ? res.json() : null))
@@ -78,7 +80,7 @@ export default function CirclePage() {
     return () => {
       cancelled = true
     }
-  }, [token])
+  }, [loading, token])
 
   const handleJoinByCode = async () => {
     const trimmed = inviteCodeInput.trim().toUpperCase()
@@ -364,7 +366,9 @@ export default function CirclePage() {
     setProfile(profile)
     setShowLoginModal(false)
     fetchEvents(token)
-    if (profile.selfieGuestId) {
+    if (profile.selfieUrl && profile.selfieUrl.startsWith('http')) {
+      setSelfieUrl(profile.selfieUrl)
+    } else if (profile.hasSelfie && profile.selfieGuestId) {
       fetchAuthenticatedSelfie(profile.selfieGuestId, token)
     }
   }
@@ -824,15 +828,16 @@ export default function CirclePage() {
           </a>
 
           <span style={{
-            fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
-            fontSize: '18px',
-            fontWeight: 500,
-            letterSpacing: '0.06em',
+            fontFamily: 'Futura, "Trebuchet MS", var(--font-jost), Jost, sans-serif',
+            fontSize: '14px',
+            fontWeight: 400,
+            letterSpacing: '0.18em',
+            textTransform: 'uppercase',
             color: '#1c1a18',
             justifySelf: 'center',
             whiteSpace: 'nowrap',
           }}>
-            MyCircle
+            MY CIRCLE
           </span>
 
           <div style={{ justifySelf: 'end' }}>
@@ -887,38 +892,47 @@ export default function CirclePage() {
           </div>
         ) : (
           <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-            {/* Centered Quiet Greeting */}
+            {/* Welcome Row + Right-Aligned Search Bar */}
             <div style={{
-              textAlign: 'center',
               display: 'flex',
-              flexDirection: 'column',
               alignItems: 'center',
-              gap: '0.45rem',
+              justifyContent: events.length > 12 ? 'space-between' : 'center',
+              gap: '0.75rem 1.5rem',
+              flexWrap: 'wrap',
+              width: '100%',
             }}>
-              <h1 style={{
-                fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
-                fontSize: 'clamp(1.45rem, 2.2vw, 1.65rem)',
-                fontWeight: 400,
-                letterSpacing: '0.01em',
-                margin: 0,
-                lineHeight: 1.2,
-                color: '#1c1a18',
+              <div style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: events.length > 12 ? 'flex-start' : 'center',
+                textAlign: events.length > 12 ? 'left' : 'center',
+                gap: '0.2rem',
               }}>
-                Welcome back, {firstName}
-              </h1>
-              {isAnyAdmin && (
-                <span style={{
-                  fontSize: '11px',
+                <h1 style={{
+                  fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                  fontSize: 'clamp(1.45rem, 2.2vw, 1.65rem)',
                   fontWeight: 400,
-                  letterSpacing: '0.04em',
-                  color: '#827b71',
+                  letterSpacing: '0.01em',
+                  margin: 0,
+                  lineHeight: 1.2,
+                  color: '#1c1a18',
                 }}>
-                  Admin access
-                </span>
-              )}
+                  Welcome back, {firstName}
+                </h1>
+                {isAnyAdmin && (
+                  <span style={{
+                    fontSize: '11px',
+                    fontWeight: 400,
+                    letterSpacing: '0.04em',
+                    color: '#827b71',
+                  }}>
+                    Admin access
+                  </span>
+                )}
+              </div>
 
               {events.length > 12 && (
-                <div style={{ marginTop: '0.85rem', width: '100%', maxWidth: '300px', position: 'relative' }}>
+                <div style={{ width: '100%', maxWidth: '280px', position: 'relative' }}>
                   <input
                     type="search"
                     value={searchQuery}
@@ -927,7 +941,7 @@ export default function CirclePage() {
                     aria-label="Search celebrations"
                     style={{
                       width: '100%',
-                      padding: '0.55rem 0.9rem 0.55rem 2.15rem',
+                      padding: '0.52rem 0.9rem 0.52rem 2.15rem',
                       background: '#ffffff',
                       border: '1px solid #e3ddd3',
                       borderRadius: '3px',
@@ -984,7 +998,7 @@ export default function CirclePage() {
                   margin: '0 0 0.5rem',
                   color: '#1c1a18'
                 }}>
-                  No galleries yet
+                  No galleries joined yet
                 </h2>
                 <p style={{ color: '#827b71', fontSize: '12px', lineHeight: 1.6, margin: '0 auto', maxWidth: '44ch' }}>
                   Enter a 6-character invite code below or open a direct wedding link shared by the couple.
@@ -1019,6 +1033,7 @@ export default function CirclePage() {
                         overflow: 'hidden',
                         background: '#f3f0ea',
                         marginBottom: '1.15rem',
+                        position: 'relative',
                       }} className="cover-container">
                         {ev.coverPhotoUrl || ev.coverPhotoSquareUrl ? (
                           <img
@@ -1049,6 +1064,30 @@ export default function CirclePage() {
                           }}>
                             {getMonogram(ev.title)}
                           </div>
+                        )}
+
+                        {ev.allowDownloads === false && !ev.isUniversalAdmin && !ev.guestInfo?.isUniversalAdmin && (
+                          <span style={{
+                            position: 'absolute',
+                            top: '0.85rem',
+                            right: '0.85rem',
+                            background: 'rgba(20,18,16,0.82)',
+                            color: '#fbbf24',
+                            fontWeight: 600,
+                            fontSize: '0.6875rem',
+                            letterSpacing: '0.08em',
+                            textTransform: 'uppercase',
+                            padding: '0.32rem 0.62rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.32rem',
+                          }}>
+                            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                              <rect x="3" y="11" width="18" height="11" rx="2" />
+                              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                            </svg>
+                            App Only
+                          </span>
                         )}
                       </div>
 
@@ -1169,6 +1208,23 @@ export default function CirclePage() {
                             {getMonogram(ev.title)}
                           </div>
                         )}
+
+                        {ev.allowDownloads === false && !ev.isUniversalAdmin && !ev.guestInfo?.isUniversalAdmin && (
+                          <span style={{
+                            position: 'absolute',
+                            top: '0.75rem',
+                            right: '0.75rem',
+                            background: 'rgba(20,18,16,0.82)',
+                            color: '#fbbf24',
+                            fontWeight: 600,
+                            fontSize: '0.6875rem',
+                            letterSpacing: '0.08em',
+                            textTransform: 'uppercase',
+                            padding: '0.3rem 0.6rem',
+                          }}>
+                            App Only
+                          </span>
+                        )}
                       </div>
 
                       <h2 style={{
@@ -1202,6 +1258,7 @@ export default function CirclePage() {
               gridTemplateColumns: '1.2fr 1fr',
               gap: '1.25rem',
               width: '100%',
+              fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "SF Pro", "Helvetica Neue", "Segoe UI", Arial, sans-serif',
             }}>
               <div style={{
                 background: '#ffffff',
@@ -1214,7 +1271,8 @@ export default function CirclePage() {
                 flexWrap: 'wrap',
               }}>
                 <div>
-                  <h3 style={{
+                    <h3 style={{
+                    fontFamily: 'inherit',
                     fontSize: '0.8125rem',
                     fontWeight: 600,
                     letterSpacing: '0.08em',
@@ -1222,7 +1280,7 @@ export default function CirclePage() {
                     margin: '0 0 0.2rem',
                     color: '#1c1a18',
                   }}>
-                    Join Another Wedding
+                    {events.length === 0 ? 'Join a Wedding' : 'Join Another Wedding'}
                   </h3>
                   <p style={{ fontSize: '0.8125rem', color: '#5c564f', margin: 0 }}>
                     Enter the 6-character code from your host.
@@ -1254,6 +1312,7 @@ export default function CirclePage() {
                       border: '1px solid #c8c1b4',
                       background: '#faf8f4',
                       color: '#1c1a18',
+                      fontFamily: 'inherit',
                       fontSize: '0.8125rem',
                       fontWeight: 600,
                       letterSpacing: '0.2em',
@@ -1269,6 +1328,7 @@ export default function CirclePage() {
                       background: '#1c1a18',
                       color: '#ffffff',
                       border: '1px solid #1c1a18',
+                      fontFamily: 'inherit',
                       fontSize: '0.75rem',
                       fontWeight: 500,
                       letterSpacing: '0.14em',
@@ -1299,6 +1359,7 @@ export default function CirclePage() {
               }}>
                 <div>
                   <h3 style={{
+                    fontFamily: 'inherit',
                     fontSize: '0.8125rem',
                     fontWeight: 600,
                     letterSpacing: '0.08em',
