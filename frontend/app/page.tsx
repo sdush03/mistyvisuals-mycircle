@@ -1066,7 +1066,7 @@ export default function CirclePage() {
                           </div>
                         )}
 
-                        {ev.allowDownloads === false && !ev.isUniversalAdmin && !ev.guestInfo?.isUniversalAdmin && (
+                        {ev.allowDownloads === false && (
                           <span style={{
                             position: 'absolute',
                             top: '0.85rem',
@@ -1153,103 +1153,204 @@ export default function CirclePage() {
                 No celebrations matching &ldquo;{searchQuery}&rdquo;.
               </div>
             ) : (
-              /* ── Multi-Gallery Soft Serif Borderless Grid ── */
-              <div style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(3, 1fr)',
-                gap: '32px 26px',
-                width: '100%',
-              }} className="stories-grid">
-                {filteredEvents.map((ev) => {
-                  const roleLabel = !isAnyAdmin ? getRoleBadgeLabel(ev) : null
-                  return (
-                    <article
-                      key={ev.id}
-                      onClick={() => handleEnterEventGallery(ev)}
-                      style={{
-                        cursor: 'pointer',
-                        textAlign: 'center',
-                      }}
-                      className="story-card"
-                    >
+              /* ── Multi-Gallery Soft Serif Grid + Segregated Upcoming Text Cards ── */
+              (() => {
+                const isUpcoming = (ev: CircleEvent) => {
+                  const hasCover = Boolean(ev.coverPhotoSquareUrl || ev.coverPhotoUrl)
+                  const hasPhotos = Boolean(ev.totalPhotoCount && ev.totalPhotoCount > 0)
+                  return !hasCover && !hasPhotos
+                }
+                const activeEvents = filteredEvents.filter((ev) => !isUpcoming(ev))
+                const upcomingEvents = filteredEvents.filter((ev) => isUpcoming(ev))
+
+                return (
+                  <div style={{ width: '100%' }}>
+                    {activeEvents.length > 0 && (
                       <div style={{
-                        aspectRatio: '3/2',
-                        overflow: 'hidden',
-                        background: '#f3f0ea',
-                        marginBottom: '10px',
-                        position: 'relative',
-                      }} className="cover-container">
-                        {ev.coverPhotoSquareUrl || ev.coverPhotoUrl ? (
-                          <img
-                            src={ev.coverPhotoSquareUrl || ev.coverPhotoUrl || ''}
-                            alt={ev.title}
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              objectFit: 'cover',
-                              transition: 'transform 0.5s ease-out',
-                              display: 'block',
-                            }}
-                            className="cover-img"
-                          />
-                        ) : (
-                          <div style={{
-                            width: '100%',
-                            height: '100%',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: '#a1998c',
-                            fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
-                            fontStyle: 'italic',
-                            fontSize: '22px',
-                            letterSpacing: '0.06em',
-                          }}>
-                            {getMonogram(ev.title)}
-                          </div>
-                        )}
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, 1fr)',
+                        gap: '32px 26px',
+                        width: '100%',
+                      }} className="stories-grid">
+                        {activeEvents.map((ev) => {
+                          const roleLabel = !isAnyAdmin ? getRoleBadgeLabel(ev) : null
+                          return (
+                            <article
+                              key={ev.id}
+                              onClick={() => handleEnterEventGallery(ev)}
+                              style={{
+                                cursor: 'pointer',
+                                textAlign: 'center',
+                              }}
+                              className="story-card"
+                            >
+                              <div style={{
+                                aspectRatio: '3/2',
+                                overflow: 'hidden',
+                                background: '#f3f0ea',
+                                marginBottom: '10px',
+                                position: 'relative',
+                              }} className="cover-container">
+                                {ev.coverPhotoSquareUrl || ev.coverPhotoUrl ? (
+                                  <img
+                                    src={ev.coverPhotoSquareUrl || ev.coverPhotoUrl || ''}
+                                    alt={ev.title}
+                                    style={{
+                                      width: '100%',
+                                      height: '100%',
+                                      objectFit: 'cover',
+                                      transition: 'transform 0.5s ease-out',
+                                      display: 'block',
+                                    }}
+                                    className="cover-img"
+                                  />
+                                ) : (
+                                  <div style={{
+                                    width: '100%',
+                                    height: '100%',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: '#a1998c',
+                                    fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                                    fontStyle: 'italic',
+                                    fontSize: '22px',
+                                    letterSpacing: '0.06em',
+                                  }}>
+                                    {getMonogram(ev.title)}
+                                  </div>
+                                )}
 
-                        {ev.allowDownloads === false && !ev.isUniversalAdmin && !ev.guestInfo?.isUniversalAdmin && (
-                          <span style={{
-                            position: 'absolute',
-                            top: '0.75rem',
-                            right: '0.75rem',
-                            background: 'rgba(20,18,16,0.82)',
-                            color: '#fbbf24',
-                            fontWeight: 600,
-                            fontSize: '0.6875rem',
-                            letterSpacing: '0.08em',
-                            textTransform: 'uppercase',
-                            padding: '0.3rem 0.6rem',
-                          }}>
-                            App Only
-                          </span>
-                        )}
+                                {ev.allowDownloads === false && (
+                                  <span style={{
+                                    position: 'absolute',
+                                    top: '0.75rem',
+                                    right: '0.75rem',
+                                    background: 'rgba(20,18,16,0.82)',
+                                    color: '#fbbf24',
+                                    fontWeight: 600,
+                                    fontSize: '0.6875rem',
+                                    letterSpacing: '0.08em',
+                                    textTransform: 'uppercase',
+                                    padding: '0.3rem 0.6rem',
+                                  }}>
+                                    App Only
+                                  </span>
+                                )}
+                              </div>
+
+                              <h2 style={{
+                                fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                                fontSize: '17px',
+                                fontWeight: 500,
+                                color: '#1c1a18',
+                                margin: '0 0 2px',
+                                lineHeight: 1.25,
+                              }}>
+                                {ev.title}
+                              </h2>
+                              <p style={{
+                                fontSize: '11px',
+                                fontWeight: 400,
+                                color: '#877f74',
+                                margin: 0,
+                              }}>
+                                {formatEventDate(ev.date)}
+                                {roleLabel ? ` · ${roleLabel}` : ''}
+                              </p>
+                            </article>
+                          )
+                        })}
                       </div>
+                    )}
 
-                      <h2 style={{
-                        fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
-                        fontSize: '17px',
-                        fontWeight: 500,
-                        color: '#1c1a18',
-                        margin: '0 0 2px',
-                        lineHeight: 1.25,
+                    {upcomingEvents.length > 0 && (
+                      <section style={{
+                        marginTop: activeEvents.length > 0 ? '2.75rem' : 0,
+                        paddingTop: activeEvents.length > 0 ? '1.5rem' : 0,
+                        borderTop: activeEvents.length > 0 ? '1px solid #e7e2d9' : 'none',
                       }}>
-                        {ev.title}
-                      </h2>
-                      <p style={{
-                        fontSize: '11px',
-                        fontWeight: 400,
-                        color: '#877f74',
-                        margin: 0,
-                      }}>
-                        {formatEventDate(ev.date)}
-                        {roleLabel ? ` · ${roleLabel}` : ''}
-                      </p>
-                    </article>
-                  )
-                })}
-              </div>
+                        <div style={{
+                          display: 'flex',
+                          alignItems: 'baseline',
+                          justifyContent: 'space-between',
+                          marginBottom: '1.1rem',
+                        }}>
+                          <h2 style={{
+                            fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                            fontSize: '18px',
+                            fontWeight: 400,
+                            color: '#1c1a18',
+                            margin: 0,
+                          }}>
+                            Upcoming
+                          </h2>
+                          <span style={{ fontSize: '11px', color: '#8a8378' }}>
+                            No photos or cover yet
+                          </span>
+                        </div>
+
+                        <div style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(3, 1fr)',
+                          gap: '14px',
+                          width: '100%',
+                        }} className="stories-grid">
+                          {upcomingEvents.map((ev) => {
+                            const roleLabel = !isAnyAdmin ? getRoleBadgeLabel(ev) : null
+                            return (
+                              <article
+                                key={ev.id}
+                                onClick={() => handleEnterEventGallery(ev)}
+                                style={{
+                                  background: '#ffffff',
+                                  border: '1px solid #e6e1d7',
+                                  padding: '1.25rem 1rem',
+                                  textAlign: 'center',
+                                  cursor: 'pointer',
+                                  transition: 'border-color 0.15s ease',
+                                }}
+                                className="story-card"
+                              >
+                                <div style={{
+                                  fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                                  fontStyle: 'italic',
+                                  fontSize: '13px',
+                                  color: '#a39b8e',
+                                  marginBottom: '4px',
+                                  letterSpacing: '0.06em',
+                                }}>
+                                  {getMonogram(ev.title)}
+                                </div>
+                                <h3 style={{
+                                  fontFamily: 'var(--font-cormorant), "Cormorant Garamond", Georgia, serif',
+                                  fontSize: '17px',
+                                  fontWeight: 500,
+                                  color: '#1c1a18',
+                                  margin: '0 0 3px',
+                                  lineHeight: 1.25,
+                                }}>
+                                  {ev.title}
+                                </h3>
+                                <p style={{
+                                  fontSize: '11px',
+                                  fontWeight: 400,
+                                  color: '#877f74',
+                                  margin: 0,
+                                }}>
+                                  {formatEventDate(ev.date)}
+                                  {roleLabel ? ` · ${roleLabel}` : ''}
+                                  {ev.allowDownloads === false ? ' · App Only' : ''}
+                                </p>
+                              </article>
+                            )
+                          })}
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                )
+              })()
             )}
 
             {/* ── Balanced Bottom Utility Band ── */}
