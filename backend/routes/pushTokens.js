@@ -34,27 +34,50 @@ module.exports = async function pushTokenRoutes(fastify, opts) {
     }
 
     const auth = tryExtractAuth(req);
+    const hasAuthenticatedIdentity = Boolean(auth.userId || auth.guestId || auth.email);
 
     try {
-      const record = await prisma.userPushToken.upsert({
-        where: { token },
-        update: {
-          ...(auth.userId ? { userId: auth.userId } : {}),
-          ...(auth.guestId ? { guestId: auth.guestId } : {}),
-          ...(auth.email ? { email: auth.email } : {}),
-          ...(platform ? { platform: String(platform).toLowerCase() } : {}),
-          isActive: isActive !== false,
-          updatedAt: new Date(),
-        },
-        create: {
-          token,
-          userId: auth.userId || null,
-          guestId: auth.guestId || null,
-          email: auth.email || null,
-          platform: platform ? String(platform).toLowerCase() : null,
-          isActive: isActive !== false,
-        },
-      });
+      let record;
+      if (hasAuthenticatedIdentity) {
+        // Authenticated registration: explicitly replace all ownership fields
+        // so stale userId/guestId/email from a previous account cannot remain attached.
+        record = await prisma.userPushToken.upsert({
+          where: { token },
+          update: {
+            userId: auth.userId ?? null,
+            guestId: auth.guestId ?? null,
+            email: auth.email ?? null,
+            ...(platform ? { platform: String(platform).toLowerCase() } : {}),
+            isActive: isActive !== false,
+            updatedAt: new Date(),
+          },
+          create: {
+            token,
+            userId: auth.userId ?? null,
+            guestId: auth.guestId ?? null,
+            email: auth.email ?? null,
+            platform: platform ? String(platform).toLowerCase() : null,
+            isActive: isActive !== false,
+          },
+        });
+      } else {
+        // Unauthenticated cold boot: never overwrite or erase an existing account's binding.
+        const existing = await prisma.userPushToken.findUnique({ where: { token } });
+        if (existing) {
+          record = existing;
+        } else {
+          record = await prisma.userPushToken.create({
+            data: {
+              token,
+              userId: null,
+              guestId: null,
+              email: null,
+              platform: platform ? String(platform).toLowerCase() : null,
+              isActive: isActive !== false,
+            },
+          });
+        }
+      }
 
       return { status: 'success', id: record.id };
     } catch (err) {
