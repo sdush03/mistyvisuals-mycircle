@@ -18,6 +18,7 @@ class QdrantService {
     this.client = null;
     this.isMock = true;
     this.mockCache = [];
+    this._photoLocks = new Map();
 
     let qdrantUrl = process.env.QDRANT_URL;
     if (qdrantUrl && typeof qdrantUrl === 'string') {
@@ -106,6 +107,20 @@ class QdrantService {
         });
         console.log(`[Qdrant] Collection "${COLLECTION_NAME}" created successfully.`);
       }
+
+      // Ensure integer payload indexes exist (idempotent; non-fatal if already present)
+      for (const fieldName of ['event_id', 'photo_id']) {
+        try {
+          if (typeof this.client.createPayloadIndex === 'function') {
+            await this.client.createPayloadIndex(COLLECTION_NAME, {
+              field_name: fieldName,
+              field_schema: 'integer'
+            });
+          }
+        } catch (idxErr) {
+          console.warn(`[Qdrant] Payload index ensure warning for "${fieldName}": ${idxErr?.message || idxErr}`);
+        }
+      }
       return true;
     } catch (err) {
       console.error(`[Qdrant] Error initializing collection: ${err.message}. Switching to Mock mode.`);
@@ -117,6 +132,9 @@ class QdrantService {
 
   async getAllVectorsForEvent(eventId) {
     const eid = parseInt(eventId, 10);
+    if (!Number.isInteger(eid) || eid <= 0) {
+      return [];
+    }
     if (this.isMock) {
       return this.mockCache.filter(item => item.eventId === eid);
     }
@@ -155,53 +173,91 @@ class QdrantService {
     // faces is an array of: { faceId: string, vector: number[] }
     if (!faces || faces.length === 0) return;
 
-    if (this.isMock) {
-      faces.forEach(face => {
-        // Remove existing face vector if it somehow exists to avoid duplicates
-        this.mockCache = this.mockCache.filter(item => item.faceId !== face.faceId);
-        this.mockCache.push({
-          faceId: face.faceId,
-          eventId: parseInt(eventId, 10),
-          photoId: parseInt(photoId, 10),
-          vector: face.vector,
-          faceUrl: face.faceUrl
-        });
-      });
-      this._saveMockDB();
-      return { status: 'success', count: faces.length };
+    const eid = parseInt(eventId, 10);
+    const pid = parseInt(photoId, 10);
+    if (!Number.isInteger(eid) || eid <= 0 || !Number.isInteger(pid) || pid <= 0) {
+      throw new Error(`Invalid eventId (${eventId}) or photoId (${photoId}) for upsertVectors`);
     }
+    const lockKey = `${eid}:${pid}`;
 
-    // Helper to generate deterministic UUID from string (Qdrant point IDs must be UUID or integer)
-    const stringToUUID = (str) => {
-      const hash = crypto.createHash('sha256').update(str).digest('hex');
-      return [
-        hash.substring(0, 8),
-        hash.substring(8, 12),
-        '5' + hash.substring(13, 16),
-        ((parseInt(hash.substring(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0') + hash.substring(18, 20),
-        hash.substring(20, 32)
-      ].join('-');
-    };
-
-    const points = faces.map(face => ({
-      id: stringToUUID(face.faceId),
-      vector: face.vector,
-      payload: {
-        event_id: parseInt(eventId, 10),
-        photo_id: parseInt(photoId, 10),
-        face_id: face.faceId // Keep original custom face_id for R2 file linking
+    const prev = this._photoLocks.get(lockKey) || Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      if (this.isMock) {
+        // Replace all existing vectors for this exact (eventId, photoId) without touching other events
+        this.mockCache = this.mockCache.filter(item => !(item.eventId === eid && item.photoId === pid));
+        faces.forEach(face => {
+          this.mockCache.push({
+            faceId: face.faceId,
+            eventId: eid,
+            photoId: pid,
+            vector: face.vector,
+            faceUrl: face.faceUrl
+          });
+        });
+        this._saveMockDB();
+        return { status: 'success', count: faces.length };
       }
-    }));
 
-    try {
-      await this.client.upsert(COLLECTION_NAME, {
-        wait: true,
-        points: points
-      });
+      // Helper to generate deterministic UUID from string (Qdrant point IDs must be UUID or integer)
+      const stringToUUID = (str) => {
+        const hash = crypto.createHash('sha256').update(str).digest('hex');
+        return [
+          hash.substring(0, 8),
+          hash.substring(8, 12),
+          '5' + hash.substring(13, 16),
+          ((parseInt(hash.substring(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0') + hash.substring(18, 20),
+          hash.substring(20, 32)
+        ].join('-');
+      };
+
+      const points = faces.map(face => ({
+        id: stringToUUID(`${eid}:${pid}:${face.faceId}`),
+        vector: face.vector,
+        payload: {
+          event_id: eid,
+          photo_id: pid,
+          face_id: face.faceId // Keep original custom face_id for R2 file linking
+        }
+      }));
+
+      try {
+        await this.client.upsert(COLLECTION_NAME, {
+          wait: true,
+          points: points
+        });
+      } catch (err) {
+        console.error('[Qdrant] Upsert failed:', err);
+        throw err;
+      }
+
+      // Remove any stale/legacy-UUID points for this exact (event_id, photo_id) AFTER upsert succeeds.
+      // Cleanup errors are logged and never fail a completed upsert.
+      try {
+        await this.client.delete(COLLECTION_NAME, {
+          filter: {
+            must: [
+              { key: 'event_id', match: { value: eid } },
+              { key: 'photo_id', match: { value: pid } }
+            ],
+            must_not: [
+              { has_id: points.map(p => p.id) }
+            ]
+          }
+        });
+      } catch (cleanupErr) {
+        console.warn(`[Qdrant] Post-upsert cleanup warning for event ${eid} photo ${pid}:`, cleanupErr?.message || cleanupErr);
+      }
+
       return { status: 'success', count: faces.length };
-    } catch (err) {
-      console.error('[Qdrant] Upsert failed:', err);
-      throw err;
+    });
+
+    this._photoLocks.set(lockKey, run);
+    try {
+      return await run;
+    } finally {
+      if (this._photoLocks.get(lockKey) === run) {
+        this._photoLocks.delete(lockKey);
+      }
     }
   }
 
@@ -234,10 +290,15 @@ class QdrantService {
     }
   }
 
-  async deleteVectorsForPhoto(photoId) {
+  async deleteVectorsForPhoto(photoId, eventId) {
     const pid = parseInt(photoId, 10);
+    const eid = parseInt(eventId, 10);
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(eid) || eid <= 0) {
+      throw new Error(`Invalid photoId (${photoId}) or eventId (${eventId}) for deleteVectorsForPhoto`);
+    }
+
     if (this.isMock) {
-      this.mockCache = this.mockCache.filter(item => item.photoId !== pid);
+      this.mockCache = this.mockCache.filter(item => !(item.photoId === pid && item.eventId === eid));
       this._saveMockDB();
       return;
     }
@@ -246,10 +307,8 @@ class QdrantService {
       await this.client.delete(COLLECTION_NAME, {
         filter: {
           must: [
-            {
-              key: 'photo_id',
-              match: { value: pid }
-            }
+            { key: 'event_id', match: { value: eid } },
+            { key: 'photo_id', match: { value: pid } }
           ]
         }
       });
@@ -260,6 +319,9 @@ class QdrantService {
 
   async searchVectors(eventId, queryVector, limit = 100000, threshold = 0.40) {
     const eid = parseInt(eventId, 10);
+    if (!Number.isInteger(eid) || eid <= 0) {
+      return [];
+    }
 
     if (this.isMock) {
       // Perform local Cosine Similarity (which is just dot product since vectors are normalized)

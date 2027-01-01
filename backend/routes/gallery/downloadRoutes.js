@@ -83,7 +83,7 @@ module.exports = async function downloadRoutes(fastify, opts) {
 
         if (dbVectors.length > 0) {
           try {
-            const res = await faceRecManager.matchSelfie(selfiePath, dbVectors, extraVectors);
+            const res = await faceRecManager.matchSelfie(anchorVector, dbVectors, extraVectors);
             if (res.matches) {
               photoIds = res.matches.map(m => m.photoId);
             }
@@ -113,6 +113,7 @@ module.exports = async function downloadRoutes(fastify, opts) {
       const photos = await prisma.photo.findMany({
         where: {
           id: { in: photoIds },
+          eventId,
           ...(!req.guest?.isBrideOrGroom && !req.guest?.isUniversalAdmin ? { isPrivate: false } : {})
         }
       });
@@ -179,55 +180,79 @@ module.exports = async function downloadRoutes(fastify, opts) {
     }
   });
 
-  // Proxy endpoint to force download files
+  // Proxy endpoint to force download files (requires authenticated event member or Universal Admin)
   fastify.get('/api/gallery/public/download-proxy', async (req, reply) => {
     const { url, filename } = req.query;
     if (!url) return reply.code(400).send({ error: 'URL is required' });
     try {
-      const filenameFromUrl = url.split('/').pop() || '';
-      const photo = await prisma.photo.findFirst({
-        where: {
-          OR: [
-            { r2Url: url },
-            { filename: filenameFromUrl },
-            { r2Url: { endsWith: filenameFromUrl } }
-          ]
-        },
-        include: { galleryEvent: true }
-      });
-
-      let tokenIsUniversalAdmin = false;
-      let tokenIsBrideOrGroom = false;
       let guestToken = req.query.token;
       if (!guestToken && req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
         guestToken = req.headers.authorization.split(' ')[1];
       }
-      if (guestToken) {
-        try {
-          const decoded = fastify.jwt.verify(guestToken);
-          const dbGuest = decoded.guestId
-            ? await prisma.guest.findUnique({ where: { id: decoded.guestId } }).catch(() => null)
-            : null;
-          const access = await resolveGalleryAccessContext({
-            eventId: photo?.eventId || decoded.eventId,
-            decoded,
-            guest: dbGuest
-          });
-          tokenIsUniversalAdmin = access.isUniversalAdmin;
-          tokenIsBrideOrGroom = access.isBrideOrGroom;
-        } catch (_) {}
+      if (!guestToken) {
+        return reply.code(401).send({ error: 'Authentication required', code: 'ERR_UNAUTHORIZED' });
       }
 
-      if (photo && photo.galleryEvent && photo.galleryEvent.allowDownloads === false && !tokenIsUniversalAdmin) {
+      let decoded;
+      try {
+        decoded = fastify.jwt.verify(guestToken);
+      } catch (_) {
+        return reply.code(401).send({ error: 'Invalid or expired token', code: 'ERR_INVALID_TOKEN' });
+      }
+
+      // Match strictly by exact r2Url to prevent cross-event filename collisions
+      const filenameFromUrl = url.split('/').pop() || '';
+      const photo = await prisma.photo.findFirst({
+        where: { r2Url: url },
+        include: { galleryEvent: true }
+      });
+
+      if (!photo) {
+        return reply.code(404).send({ error: 'Photo not found' });
+      }
+
+      let dbGuest = null;
+      if (decoded.guestId) {
+        dbGuest = await prisma.guest.findFirst({
+          where: { id: decoded.guestId, eventId: photo.eventId }
+        }).catch(() => null);
+      }
+      if (!dbGuest && decoded.email) {
+        dbGuest = await prisma.guest.findFirst({
+          where: { email: decoded.email.trim().toLowerCase(), eventId: photo.eventId }
+        }).catch(() => null);
+      }
+
+      const access = await resolveGalleryAccessContext({
+        eventId: photo.eventId,
+        decoded,
+        guest: dbGuest
+      });
+      const tokenIsUniversalAdmin = access.isUniversalAdmin;
+      const tokenIsBrideOrGroom = access.isBrideOrGroom;
+
+      if (!tokenIsUniversalAdmin) {
+        if (!dbGuest) {
+          return reply.code(403).send({ error: 'Passcode required to access this gallery', code: 'EVENT_JOIN_REQUIRED' });
+        }
+        if (dbGuest.isBlocked) {
+          return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
+        }
+        if (dbGuest.status === 'LEFT') {
+          return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
+        }
+      }
+
+      if (photo.galleryEvent && photo.galleryEvent.allowDownloads === false && !tokenIsUniversalAdmin) {
         return reply.code(403).send({ error: 'Downloads are disabled for this gallery' });
       }
 
-      if (photo && photo.isPrivate && !tokenIsBrideOrGroom) {
+      if (photo.isPrivate && !tokenIsBrideOrGroom) {
         return reply.code(403).send({ error: 'Only Bride, Groom, or Admin can download locked photos' });
       }
 
       // Determine true image target URL
-      let targetImageUrl = (photo && photo.r2Url) ? photo.r2Url : url;
+      let targetImageUrl = photo.r2Url;
       if (targetImageUrl.startsWith('/')) {
         const host = req.headers.host || 'localhost:5001';
         const protocol = req.protocol || 'http';

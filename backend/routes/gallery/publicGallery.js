@@ -15,6 +15,40 @@ const {
   resolveGalleryAccessContext,
 } = require('./galleryCommon');
 
+// Strict allowlist for Partial Access Cinema categories (deny by default).
+// Normalizes uppercase/lowercase, leading/trailing/repeated whitespace,
+// and straight vs. curly apostrophes.
+const PARTIAL_ACCESS_CINEMA_CATEGORIES = new Set([
+  "DIRECTOR'S CUT",
+  "DIRECTORS' CUT",
+  "DIRECTORS CUT",
+  "THE DIRECTOR'S CUT",
+  "THE DIRECTORS' CUT",
+  "THE DIRECTORS CUT",
+  "DIRECTORS_CUT",
+  "CANDID DIARIES",
+  "CANDID",
+  "STAGE & SPOTLIGHT",
+  "STAGE",
+]);
+
+function normalizeCinemaCategory(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
+    .replace(/\s+/g, ' ');
+}
+
+function isAllowedPartialAccessCinema(photo) {
+  const cat = normalizeCinemaCategory(photo?.exif?.cinemaCategory);
+  if (!cat) return false;
+  return PARTIAL_ACCESS_CINEMA_CATEGORIES.has(cat);
+}
+
+const ALLOWED_PARTIAL_CINEMA_SQL = Prisma.sql`UPPER(BTRIM(REGEXP_REPLACE(TRANSLATE(COALESCE(exif->>'cinemaCategory', ''), '\u2018\u2019\u201B\u2032', ''''''''''), '[[:space:]]+', ' ', 'g'))) IN ('DIRECTOR''S CUT', 'DIRECTORS'' CUT', 'DIRECTORS CUT', 'THE DIRECTOR''S CUT', 'THE DIRECTORS'' CUT', 'THE DIRECTORS CUT', 'DIRECTORS_CUT', 'CANDID DIARIES', 'CANDID', 'STAGE & SPOTLIGHT', 'STAGE')`;
+
 function purgeOrphanedFacesBackground(log) {
   setTimeout(() => {
     try {
@@ -367,6 +401,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       let circleUser = null;
       let refreshPayload = null;
       let decoded = null;
+      let isUniversalAdmin = false;
       const authHeader = req.headers.authorization;
 
       if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -381,11 +416,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
             }
           }
 
-          let isUniversalAdmin = Boolean(
-            decoded.isUniversalAdmin ||
-            decoded.role === 'admin' ||
-            (decoded.roles && decoded.roles.includes('admin'))
-          );
+          isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
 
           if (isUniversalAdmin || (decoded.isAdminPreview && decoded.slug && decoded.slug.toLowerCase().trim() === slug)) {
             hasFullAccess = true;
@@ -430,15 +461,39 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
                 include: { circleUser: true }
               });
 
-              if (!dbGuest) {
+              if (!dbGuest || Number(dbGuest.eventId) !== Number(event.id)) {
                 return reply.code(403).send({ error: 'Participant removed from gallery', code: 'ACCESS_REVOKED' });
               }
               if (dbGuest.isBlocked) {
                 return reply.code(403).send({ error: 'Participant is blocked', code: 'ACCESS_BLOCKED' });
               }
 
-              // Check passcode upgrade if user entered a fullCode
-              if (code && event.fullCode && code.trim().toUpperCase() === event.fullCode.trim().toUpperCase() && !dbGuest.hasFullAccess) {
+              const isLeftGuest = dbGuest.status === 'LEFT';
+              const cleanCode = code ? code.trim().toUpperCase() : null;
+              const cleanFull = event.fullCode ? event.fullCode.trim().toUpperCase() : null;
+              const cleanPartial = event.partialCode ? event.partialCode.trim().toUpperCase() : null;
+
+              if (isLeftGuest) {
+                if (!cleanCode) {
+                  return reply.code(403).send({ error: 'Passcode is required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
+                }
+                if (cleanFull && cleanCode === cleanFull) {
+                  dbGuest = await prisma.guest.update({
+                    where: { id: dbGuest.id },
+                    data: { hasFullAccess: true },
+                    include: { circleUser: true }
+                  });
+                } else if (cleanPartial && cleanCode === cleanPartial) {
+                  dbGuest = await prisma.guest.update({
+                    where: { id: dbGuest.id },
+                    data: { hasFullAccess: false },
+                    include: { circleUser: true }
+                  });
+                } else {
+                  return reply.code(400).send({ error: 'Invalid passcode', code: 'INVALID_PASSCODE' });
+                }
+                await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${dbGuest.id}`;
+              } else if (cleanCode && cleanFull && cleanCode === cleanFull && !dbGuest.hasFullAccess) {
                 dbGuest = await prisma.guest.update({
                   where: { id: dbGuest.id },
                   data: { hasFullAccess: true },
@@ -446,39 +501,17 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
                 });
               }
 
-              hasFullAccess = dbGuest.hasFullAccess;
-              resolvedDisplayRole = (dbGuest.displayRole || '').toString().trim().toUpperCase() || 'GUEST';
               circleUser = dbGuest.circleUser;
-
-              // Check Universal Admin
-              if (!isUniversalAdmin && ['ADMIN', 'UNIVERSAL_ADMIN'].includes(resolvedDisplayRole)) {
-                isUniversalAdmin = true;
-              }
-              if (!isUniversalAdmin && (decoded.userId || circleUser?.id)) {
-                const uid = Number(decoded.userId || circleUser?.id);
-                const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: uid } }).catch(() => null);
-                if (uAdmin) isUniversalAdmin = true;
-              }
-              if (!isUniversalAdmin && (dbGuest.email || decoded.email)) {
-                const em = (dbGuest.email || decoded.email).trim().toLowerCase();
-                const cu = circleUser || await prisma.circleUser.findUnique({ where: { email: em } }).catch(() => null);
-                if (cu) {
-                  const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: Number(cu.id) } }).catch(() => null);
-                  if (uAdmin) isUniversalAdmin = true;
-                }
-              }
-
-              if (isUniversalAdmin) {
-                hasFullAccess = true;
-                isBrideOrGroom = true;
-              } else {
-                isBrideOrGroom = ['BRIDE', 'GROOM', 'COUPLE'].includes(resolvedDisplayRole);
-              }
-
-              // Reactivate if marked LEFT
-              if (dbGuest.status === 'LEFT') {
-                await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${dbGuest.id}`;
-              }
+              const access = await resolveGalleryAccessContext({
+                eventId: event.id,
+                decoded,
+                guest: dbGuest,
+                circleUser
+              });
+              isUniversalAdmin = access.isUniversalAdmin;
+              hasFullAccess = access.hasFullAccess;
+              resolvedDisplayRole = access.displayRole;
+              isBrideOrGroom = access.isBrideOrGroom;
             } else {
               return reply.code(403).send({ error: 'Token does not match this event', code: 'INVALID_EVENT' });
             }
@@ -491,27 +524,33 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               include: { circleUser: true }
             });
 
+            if (dbGuest && dbGuest.isBlocked) {
+              return reply.code(403).send({ error: 'Participant is blocked', code: 'ACCESS_BLOCKED' });
+            }
+
             const dbPasscode = event.fullCode;
             const dbPartialPasscode = event.partialCode;
+            const needsPasscode = !dbGuest || dbGuest.status === 'LEFT';
             let isCodeValid = false;
+            let codeProvided = false;
 
-            if (dbPasscode || dbPartialPasscode) {
-              if (!code) {
-                if (!dbGuest) {
-                  return reply.code(400).send({ error: 'Passcode is required to access this gallery', code: 'PASSCODE_REQUIRED' });
-                }
+            if (!code) {
+              if (needsPasscode) {
+                return reply.code(400).send({ error: 'Passcode is required to access this gallery', code: 'PASSCODE_REQUIRED' });
+              }
+            } else {
+              const cleanCode = code.trim().toUpperCase();
+              const cleanFull = dbPasscode ? dbPasscode.trim().toUpperCase() : null;
+              const cleanPartial = dbPartialPasscode ? dbPartialPasscode.trim().toUpperCase() : null;
+
+              if (cleanFull && cleanCode === cleanFull) {
+                isCodeValid = true;
+                codeProvided = true;
+              } else if (cleanPartial && cleanCode === cleanPartial) {
+                isCodeValid = false;
+                codeProvided = true;
               } else {
-                const cleanCode = code.trim().toUpperCase();
-                const cleanFull = dbPasscode ? dbPasscode.trim().toUpperCase() : null;
-                const cleanPartial = dbPartialPasscode ? dbPartialPasscode.trim().toUpperCase() : null;
-
-                if (cleanFull && cleanCode === cleanFull) {
-                  isCodeValid = true;
-                } else if (cleanPartial && cleanCode === cleanPartial) {
-                  isCodeValid = false;
-                } else {
-                  return reply.code(400).send({ error: 'Invalid passcode', code: 'INVALID_PASSCODE' });
-                }
+                return reply.code(400).send({ error: 'Invalid passcode', code: 'INVALID_PASSCODE' });
               }
             }
 
@@ -531,49 +570,36 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
                 include: { circleUser: true }
               });
             } else {
-              if (dbGuest.isBlocked) {
-                return reply.code(403).send({ error: 'Participant is blocked', code: 'ACCESS_BLOCKED' });
-              }
-              if (isCodeValid && !dbGuest.hasFullAccess) {
+              if (dbGuest.status === 'LEFT') {
+                if (!codeProvided) {
+                  return reply.code(403).send({ error: 'Passcode is required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
+                }
+                dbGuest = await prisma.guest.update({
+                  where: { id: dbGuest.id },
+                  data: { hasFullAccess: isCodeValid },
+                  include: { circleUser: true }
+                });
+                await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${dbGuest.id}`;
+              } else if (isCodeValid && !dbGuest.hasFullAccess) {
                 dbGuest = await prisma.guest.update({
                   where: { id: dbGuest.id },
                   data: { hasFullAccess: true },
                   include: { circleUser: true }
                 });
               }
-              if (dbGuest.status === 'LEFT') {
-                await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${dbGuest.id}`;
-              }
             }
 
             guestId = dbGuest.id;
-            hasFullAccess = dbGuest.hasFullAccess;
-            resolvedDisplayRole = (dbGuest.displayRole || '').toString().trim().toUpperCase() || 'GUEST';
-
-            // Check Universal Admin
-            if (!isUniversalAdmin && ['ADMIN', 'UNIVERSAL_ADMIN'].includes(resolvedDisplayRole)) {
-              isUniversalAdmin = true;
-            }
-            if (!isUniversalAdmin && (decoded.userId || circleUser?.id)) {
-              const uid = Number(decoded.userId || circleUser?.id);
-              const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: uid } }).catch(() => null);
-              if (uAdmin) isUniversalAdmin = true;
-            }
-            if (!isUniversalAdmin && (email || decoded.email)) {
-              const em = (email || decoded.email).trim().toLowerCase();
-              const cu = circleUser || await prisma.circleUser.findUnique({ where: { email: em } }).catch(() => null);
-              if (cu) {
-                const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: Number(cu.id) } }).catch(() => null);
-                if (uAdmin) isUniversalAdmin = true;
-              }
-            }
-
-            if (isUniversalAdmin) {
-              hasFullAccess = true;
-              isBrideOrGroom = true;
-            } else {
-              isBrideOrGroom = ['BRIDE', 'GROOM', 'COUPLE'].includes(resolvedDisplayRole);
-            }
+            const access = await resolveGalleryAccessContext({
+              eventId: event.id,
+              decoded,
+              guest: dbGuest,
+              circleUser
+            });
+            isUniversalAdmin = access.isUniversalAdmin;
+            hasFullAccess = access.hasFullAccess;
+            resolvedDisplayRole = access.displayRole;
+            isBrideOrGroom = access.isBrideOrGroom;
           }
 
           if (!isBrideOrGroom && dbGuest) {
@@ -779,7 +805,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           },
           select: selectClause,
           orderBy: [{ capturedAt: 'asc' }, { id: 'asc' }],
-          take: 60
+          ...(hasFullAccess ? { take: 60 } : {})
         }),
         isBrideOrGroom ? prisma.photo.findMany({
           where: { eventId: event.id, isPrivate: true },
@@ -829,9 +855,22 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         };
       };
 
+      const accessibleCinemaPhotos = hasFullAccess
+        ? cinemaPhotos
+        : cinemaPhotos.filter(isAllowedPartialAccessCinema);
+      if (!hasFullAccess) {
+        if (accessibleCinemaPhotos.length > 0) {
+          tabCounts['CINEMA'] = accessibleCinemaPhotos.length;
+        } else {
+          delete tabCounts['CINEMA'];
+          event.tabs = (event.tabs || []).filter(t => String(t).trim().toUpperCase() !== 'CINEMA');
+        }
+        event.tabCounts = tabCounts;
+      }
+
       const mappedPhotos = photos.map(formatPhoto);
       const mappedFavorites = favorites.map(f => formatPhoto(f.photo));
-      const mappedCinema = cinemaPhotos.map(formatPhoto);
+      const mappedCinema = accessibleCinemaPhotos.slice(0, 60).map(formatPhoto);
       const mappedLocked = lockedDbPhotos.map(p => ({
         ...formatPhoto(p),
         isPrivate: true,
@@ -971,24 +1010,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
 
           isTokenValid = true;
 
-          let isUniversalAdmin = Boolean(
-            decoded.isUniversalAdmin ||
-            decoded.role === 'admin' ||
-            (decoded.roles && decoded.roles.includes('admin'))
-          );
-          if (!isUniversalAdmin && (decoded.userId || decoded.guestId)) {
-            const uid = Number(decoded.userId || decoded.guestId);
-            const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: uid } }).catch(() => null);
-            if (uAdmin) isUniversalAdmin = true;
-          }
-          if (!isUniversalAdmin && decoded.email) {
-            const em = decoded.email.trim().toLowerCase();
-            const cu = await prisma.circleUser.findUnique({ where: { email: em } }).catch(() => null);
-            if (cu) {
-              const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: Number(cu.id) } }).catch(() => null);
-              if (uAdmin) isUniversalAdmin = true;
-            }
-          }
+          let isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
 
           if (isUniversalAdmin || (decoded.isAdminPreview && decoded.slug.toLowerCase().trim() === slug)) {
             hasFullAccess = true;
@@ -1021,8 +1043,6 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
             } else if (decoded.guestId) {
               // Fix 2: Fallback DB lookup — if token's eventId/slug don't match (stale token),
               // check if the guest actually belongs to this event by their guestId.
-              // This fixes existing users who logged in before a token format change
-              // and can't see gallery photos without logging out.
               const fallbackGuest = await prisma.guest.findFirst({
                 where: { id: decoded.guestId, eventId: event.id }
               });
@@ -1035,27 +1055,31 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               const dbGuest = await prisma.guest.findUnique({
                 where: { id: guestId }
               });
-              if (!dbGuest) {
-                return reply.code(403).send({ error: 'Access denied: Participant removed from gallery' });
+              if (!dbGuest || Number(dbGuest.eventId) !== Number(event.id)) {
+                return reply.code(403).send({ error: 'Access denied: Participant removed from gallery', code: 'EVENT_JOIN_REQUIRED' });
               }
               if (dbGuest.isBlocked) {
                 return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
               }
-              hasFullAccess = dbGuest.hasFullAccess;
-              const guestRole = (dbGuest.displayRole || '').toString().trim().toUpperCase();
-              if (isUniversalAdmin || ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'].includes(guestRole)) {
-                isBrideOrGroom = true;
-              } else {
-                isBrideOrGroom = false;
+              if (dbGuest.status === 'LEFT') {
+                return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
               }
+              const access = await resolveGalleryAccessContext({
+                eventId: event.id,
+                decoded,
+                guest: dbGuest
+              });
+              isUniversalAdmin = access.isUniversalAdmin;
+              hasFullAccess = access.hasFullAccess;
+              isBrideOrGroom = access.isBrideOrGroom;
               // Fix 3: Capture payload to silently re-mint a fresh token in the response header
               refreshPayload = {
                 guestId: dbGuest.id,
                 userId: decoded.userId || 0,
                 eventId: event.id,
                 email: dbGuest.email,
-                role: (isUniversalAdmin || decoded.role === 'admin') ? 'admin' : 'guest',
-                displayRole: dbGuest.displayRole || null,
+                role: isUniversalAdmin ? 'admin' : 'guest',
+                displayRole: access.displayRole,
                 hasFullAccess: dbGuest.hasFullAccess,
                 isUniversalAdmin: Boolean(isUniversalAdmin),
                 sid: decoded?.sid,
@@ -1066,34 +1090,27 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
             }
           } else if (decoded.role === 'family' && decoded.email) {
             const email = (decoded.email || '').trim().toLowerCase();
-            let familyGuest = await prisma.guest.findFirst({
+            const familyGuest = await prisma.guest.findFirst({
               where: { eventId: event.id, email }
             });
             if (!familyGuest) {
-              const user = await prisma.circleUser.findUnique({ where: { email } });
-              familyGuest = await prisma.guest.create({
-                data: {
-                  eventId: event.id,
-                  email,
-                  name: user ? user.name : (decoded.name || 'Family Guest'),
-                  phoneNumber: user ? user.phoneNumber : null,
-                  provider: user ? user.provider : 'circle',
-                  providerId: user ? user.providerId : 'circle',
-                  hasFullAccess: !event.fullCode && !event.partialCode
-                }
-              });
+              return reply.code(403).send({ error: 'Passcode required to join this gallery', code: 'EVENT_JOIN_REQUIRED' });
             }
             if (familyGuest.isBlocked) {
               return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
             }
-            guestId = familyGuest.id;
-            hasFullAccess = familyGuest.hasFullAccess;
-            const guestRole = (familyGuest.displayRole || '').toString().trim().toUpperCase();
-            if (isUniversalAdmin || ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'].includes(guestRole)) {
-              isBrideOrGroom = true;
-            } else {
-              isBrideOrGroom = false;
+            if (familyGuest.status === 'LEFT') {
+              return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
             }
+            guestId = familyGuest.id;
+            const access = await resolveGalleryAccessContext({
+              eventId: event.id,
+              decoded,
+              guest: familyGuest
+            });
+            isUniversalAdmin = access.isUniversalAdmin;
+            hasFullAccess = access.hasFullAccess;
+            isBrideOrGroom = access.isBrideOrGroom;
           } else {
             return reply.code(403).send({ error: 'Token does not match this event' });
           }
@@ -1230,19 +1247,36 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         };
       }
 
-      const [total, photos] = await Promise.all([
-        prisma.photo.count({ where: whereClause }),
-        prisma.photo.findMany({
+      const isPartialCinemaRequest = !hasFullAccess && !isLockedRequest && tabFilter.trim().toLowerCase() === 'cinema';
+      let total;
+      let photos;
+      if (isPartialCinemaRequest) {
+        const allCinemaRows = await prisma.photo.findMany({
           where: whereClause,
           select: selectClause,
           orderBy: [
             { capturedAt: { sort: 'asc', nulls: 'last' } },
             { id: 'asc' }
-          ],
-          skip: offset,
-          take: limit
-        })
-      ]);
+          ]
+        });
+        const filteredCinemaRows = allCinemaRows.filter(isAllowedPartialAccessCinema);
+        total = filteredCinemaRows.length;
+        photos = filteredCinemaRows.slice(offset, offset + limit);
+      } else {
+        [total, photos] = await Promise.all([
+          prisma.photo.count({ where: whereClause }),
+          prisma.photo.findMany({
+            where: whereClause,
+            select: selectClause,
+            orderBy: [
+              { capturedAt: { sort: 'asc', nulls: 'last' } },
+              { id: 'asc' }
+            ],
+            skip: offset,
+            take: limit
+          })
+        ]);
+      }
 
       const mappedPhotos = photos.map(p => {
         const isVideoExt = ['.mp4', '.mov', '.m4v', '.webm'].some(ext => (p.filename || p.r2Url || '').toLowerCase().includes(ext));
@@ -1353,56 +1387,66 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               return reply.code(401).send({ error: 'Session terminated (logged in on another device)', code: 'SESSION_TERMINATED' });
             }
           }
-          let isUniversalAdmin = Boolean(
-            decoded.isUniversalAdmin ||
-            decoded.role === 'admin' ||
-            (decoded.roles && decoded.roles.includes('admin'))
-          );
-          if (!isUniversalAdmin && (decoded.userId || decoded.guestId)) {
-            const uid = Number(decoded.userId || decoded.guestId);
-            const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: uid } }).catch(() => null);
-            if (uAdmin) isUniversalAdmin = true;
-          }
-          if (!isUniversalAdmin && decoded.email) {
-            const em = decoded.email.trim().toLowerCase();
-            const cu = await prisma.circleUser.findUnique({ where: { email: em } }).catch(() => null);
-            if (cu) {
-              const uAdmin = await prisma.universalAdmin.findUnique({ where: { userId: Number(cu.id) } }).catch(() => null);
-              if (uAdmin) isUniversalAdmin = true;
-            }
-          }
+          const isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
 
-          if (isUniversalAdmin || (decoded.role === 'admin' || (decoded.roles && decoded.roles.includes('admin')))) {
+          if (isUniversalAdmin) {
             hasFullAccess = true;
             isBrideOrGroom = true;
-          } else if (decoded.isAdminPreview && decoded.slug.toLowerCase().trim() === slug) {
+          } else if (decoded.isAdminPreview && decoded.slug && decoded.slug.toLowerCase().trim() === slug) {
             hasFullAccess = true;
           } else if (decoded.role === 'guest') {
-            if (decoded.hasFullAccess === true) {
-              hasFullAccess = true;
-            }
             const eventIdMatches = decoded.eventId != null && String(decoded.eventId) === String(event.id);
             const slugMatches = decoded.slug && decoded.slug.toLowerCase().trim() === slug;
-            if (eventIdMatches || slugMatches || decoded.guestId) {
-              const dbGuest = await prisma.guest.findFirst({
-                where: { id: decoded.guestId, eventId: event.id }
-              });
-              if (dbGuest && !dbGuest.isBlocked) {
-                guestId = dbGuest.id;
-                hasFullAccess = dbGuest.hasFullAccess || hasFullAccess;
-                const guestRole = (dbGuest.displayRole || '').toString().trim().toUpperCase();
-                isBrideOrGroom = isUniversalAdmin || ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'].includes(guestRole);
-              }
+            const dbGuest = decoded.guestId && (eventIdMatches || slugMatches || true)
+              ? await prisma.guest.findFirst({ where: { id: decoded.guestId, eventId: event.id } })
+              : null;
+            if (!dbGuest) {
+              return reply.code(403).send({ error: 'Passcode required to join this gallery', code: 'EVENT_JOIN_REQUIRED' });
             }
-          } else if (decoded.role === 'family') {
-            hasFullAccess = true;
-            if (isUniversalAdmin) isBrideOrGroom = true;
+            if (dbGuest.isBlocked) {
+              return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
+            }
+            if (dbGuest.status === 'LEFT') {
+              return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
+            }
+            guestId = dbGuest.id;
+            const access = await resolveGalleryAccessContext({
+              eventId: event.id,
+              decoded,
+              guest: dbGuest
+            });
+            hasFullAccess = access.hasFullAccess;
+            isBrideOrGroom = access.isBrideOrGroom;
+          } else if (decoded.role === 'family' && decoded.email) {
+            const email = decoded.email.trim().toLowerCase();
+            const familyGuest = await prisma.guest.findFirst({
+              where: { eventId: event.id, email }
+            });
+            if (!familyGuest) {
+              return reply.code(403).send({ error: 'Passcode required to join this gallery', code: 'EVENT_JOIN_REQUIRED' });
+            }
+            if (familyGuest.isBlocked) {
+              return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
+            }
+            if (familyGuest.status === 'LEFT') {
+              return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
+            }
+            guestId = familyGuest.id;
+            const access = await resolveGalleryAccessContext({
+              eventId: event.id,
+              decoded,
+              guest: familyGuest
+            });
+            hasFullAccess = access.hasFullAccess;
+            isBrideOrGroom = access.isBrideOrGroom;
+          } else {
+            return reply.code(403).send({ error: 'Access denied' });
           }
-        } catch (_) {}
-      }
-
-      if (!event.fullCode && !event.partialCode) {
-        hasFullAccess = true;
+        } catch (_) {
+          return reply.code(401).send({ error: 'Session expired', code: 'TOKEN_EXPIRED' });
+        }
+      } else if (!isPreview) {
+        return reply.code(401).send({ error: 'Missing or invalid token', code: 'ERR_UNAUTHORIZED' });
       }
 
       const tabFilter = (req.query.tab || 'ALL').trim();
@@ -1419,6 +1463,20 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           return reply.code(403).send({ error: 'Access denied' });
         }
         whereClause.isPrivate = true;
+      } else if (!hasFullAccess) {
+        if (tabFilter.toLowerCase() === 'cinema') {
+          let actualTab = 'Cinema';
+          if (event.tabs && Array.isArray(event.tabs)) {
+            const matchedTab = event.tabs.find(t => t.trim().toLowerCase() === 'cinema');
+            if (matchedTab) actualTab = matchedTab;
+          }
+          whereClause.tabName = { equals: actualTab, mode: 'insensitive' };
+        } else {
+          whereClause.OR = [
+            { tabName: { equals: 'Highlights', mode: 'insensitive' } },
+            { exif: { path: ['isHighlight'], equals: true } }
+          ];
+        }
       } else if (!isAllTab) {
         let actualTab = tabFilter;
         if (event.tabs && Array.isArray(event.tabs)) {
@@ -1464,7 +1522,31 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         return false;
       };
 
-      const total = await prisma.photo.count({ where: whereClause });
+      const isPartialCinemaTab = !hasFullAccess && !isLockedTab && tabFilter.toLowerCase() === 'cinema';
+      const rawTotal = await prisma.photo.count({ where: whereClause });
+      let total = rawTotal;
+      let prefilteredPartialCinema = null;
+      if (isPartialCinemaTab) {
+        const allCinemaForCount = await prisma.photo.findMany({
+          where: whereClause,
+          select: {
+            id: true,
+            r2Url: true,
+            thumbnailUrl: true,
+            filename: true,
+            tabName: true,
+            capturedAt: true,
+            exif: true
+          },
+          orderBy: [
+            { capturedAt: { sort: 'asc', nulls: 'last' } },
+            { id: 'asc' }
+          ]
+        });
+        prefilteredPartialCinema = allCinemaForCount.filter(isAllowedPartialAccessCinema);
+        total = prefilteredPartialCinema.length;
+      }
+
       if (total === 0) {
         return reply.send({
           total: 0,
@@ -1488,7 +1570,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
 
       if (total <= 150) {
         // Lightweight query for small galleries / tabs
-        const rawPhotos = await prisma.photo.findMany({
+        const rawPhotos = prefilteredPartialCinema || await prisma.photo.findMany({
           where: whereClause,
           select: {
             id: true,
@@ -1505,7 +1587,7 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
           ]
         });
 
-        const photos = rawPhotos.filter(p => !isCinemaPhoto(p));
+        const photos = isPartialCinemaTab ? rawPhotos : rawPhotos.filter(p => !isCinemaPhoto(p));
 
         for (let i = 0; i < photos.length; i += step) {
           const p = photos[i];
@@ -1534,7 +1616,14 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         try {
           const privateFilter = isLockedTab ? Prisma.sql`AND is_private = true` : Prisma.sql`AND is_private = false`;
           let tabSqlFilter;
-          if (!isAllTab) {
+          if (!hasFullAccess && !isLockedTab) {
+            if (isPartialCinemaTab) {
+              tabSqlFilter = Prisma.sql`AND LOWER(tab_name) = 'cinema' AND ${ALLOWED_PARTIAL_CINEMA_SQL}`;
+            } else {
+              // Partial Access on ALL or any non-Cinema ceremony tab strictly gets Highlights only
+              tabSqlFilter = Prisma.sql`AND (LOWER(tab_name) = 'highlights' OR (exif->>'isHighlight') = 'true')`;
+            }
+          } else if (!isAllTab) {
             if (tabFilter.toLowerCase() === 'highlights') {
               tabSqlFilter = Prisma.sql`AND (LOWER(tab_name) = 'highlights' OR (exif->>'isHighlight') = 'true')`;
             } else if (whereClause.tabName?.equals) {
@@ -1621,7 +1710,10 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       const isBrideOrGroom = Boolean(req.guest?.isBrideOrGroom || req.guest?.isUniversalAdmin);
 
       const likes = await prisma.photoLike.findMany({
-        where: { guestId },
+        where: {
+          guestId,
+          photo: { eventId: event.id, isPrivate: false }
+        },
         include: {
           photo: {
             select: {

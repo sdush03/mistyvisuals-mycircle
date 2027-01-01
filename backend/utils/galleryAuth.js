@@ -2,25 +2,13 @@ const { prisma } = require('../prisma');
 const { pool } = require('../db');
 
 const COUPLE_ROLES = ['BRIDE', 'GROOM', 'COUPLE'];
-const PRIVILEGED_ROLES = ['BRIDE', 'GROOM', 'COUPLE', 'ADMIN', 'UNIVERSAL_ADMIN'];
 
 /**
- * Checks whether a token payload, CircleUser ID, or email belongs to a Universal Admin.
+ * Checks whether a CircleUser ID or email belongs to a Universal Admin
+ * in the universal_admins database table. Never trusts JWT claims or
+ * event guest displayRole alone.
  */
 async function checkIsUniversalAdmin({ decoded, userId, email, guest, circleUser } = {}) {
-  if (
-    decoded?.isUniversalAdmin ||
-    decoded?.role === 'admin' ||
-    (Array.isArray(decoded?.roles) && decoded.roles.includes('admin'))
-  ) {
-    return true;
-  }
-
-  const guestRole = (guest?.displayRole || '').toString().trim().toUpperCase();
-  if (['ADMIN', 'UNIVERSAL_ADMIN'].includes(guestRole)) {
-    return true;
-  }
-
   const candidateUserId = Number(circleUser?.id || userId || decoded?.userId || 0);
   if (candidateUserId > 0) {
     const record = await prisma.universalAdmin.findUnique({
@@ -32,7 +20,7 @@ async function checkIsUniversalAdmin({ decoded, userId, email, guest, circleUser
   const checkEmail = (guest?.email || circleUser?.email || email || decoded?.email || '').trim().toLowerCase();
   if (checkEmail) {
     const cu = circleUser || await prisma.circleUser.findUnique({ where: { email: checkEmail } }).catch(() => null);
-    if (cu) {
+    if (cu && Number(cu.id) !== candidateUserId) {
       const record = await prisma.universalAdmin.findUnique({
         where: { userId: Number(cu.id) }
       }).catch(() => null);
@@ -45,13 +33,21 @@ async function checkIsUniversalAdmin({ decoded, userId, email, guest, circleUser
 
 /**
  * Resolves unified gallery access context (Universal Admin, Bride/Groom/Couple, and full access).
+ * Couple privileges and guest access flags only apply when the guest/token belongs to eventId.
  */
 async function resolveGalleryAccessContext({ eventId, decoded, guest, circleUser, candidateCoupleGuests } = {}) {
   const isUniversalAdmin = await checkIsUniversalAdmin({ decoded, guest, circleUser });
 
-  let resolvedDisplayRole = (guest?.displayRole || decoded?.displayRole || '').toString().trim().toUpperCase() || null;
+  const guestBelongsToEvent = !eventId || !guest || (guest.eventId != null && Number(guest.eventId) === Number(eventId));
+  const decodedBelongsToEvent = !eventId || !decoded || (decoded.eventId != null && Number(decoded.eventId) === Number(eventId));
 
-  if (!isUniversalAdmin && (!resolvedDisplayRole || !COUPLE_ROLES.includes(resolvedDisplayRole)) && eventId && guest) {
+  let resolvedDisplayRole = (
+    (guestBelongsToEvent ? guest?.displayRole : null) ||
+    (decodedBelongsToEvent ? decoded?.displayRole : null) ||
+    ''
+  ).toString().trim().toUpperCase() || null;
+
+  if (!isUniversalAdmin && (!resolvedDisplayRole || !COUPLE_ROLES.includes(resolvedDisplayRole)) && eventId && guest && guestBelongsToEvent) {
     const cleanEmail = (guest.email || decoded?.email || '').trim().toLowerCase();
     const cleanPhone = (guest.phoneNumber || circleUser?.phoneNumber || '').replace(/\D/g, '');
 
@@ -61,7 +57,7 @@ async function resolveGalleryAccessContext({ eventId, decoded, guest, circleUser
       }).catch(() => []);
 
       const found = candidates.find((c) => {
-        if (c.eventId && c.eventId !== eventId) return false;
+        if (c.eventId && Number(c.eventId) !== Number(eventId)) return false;
         const cgEmail = (c.email || '').trim().toLowerCase();
         const cgPhone = (c.phoneNumber || '').replace(/\D/g, '');
         if (cleanEmail && cgEmail && cleanEmail === cgEmail) return true;
@@ -82,8 +78,8 @@ async function resolveGalleryAccessContext({ eventId, decoded, guest, circleUser
     resolvedDisplayRole = 'GUEST';
   }
 
-  const isBrideOrGroom = Boolean(isUniversalAdmin || PRIVILEGED_ROLES.includes(resolvedDisplayRole));
-  const hasFullAccess = Boolean(isUniversalAdmin || isBrideOrGroom || guest?.hasFullAccess);
+  const isBrideOrGroom = Boolean(isUniversalAdmin || COUPLE_ROLES.includes(resolvedDisplayRole));
+  const hasFullAccess = Boolean(isUniversalAdmin || isBrideOrGroom || (guestBelongsToEvent && guest?.hasFullAccess));
 
   return {
     isUniversalAdmin,
@@ -111,11 +107,7 @@ async function verifyGuestAuth(req, reply) {
     // Access fastify instance via req.server
     const decoded = req.server.jwt.verify(token);
     let isAdminPreview = false;
-    let isUniversalAdmin = Boolean(
-      decoded.isUniversalAdmin ||
-      decoded.role === 'admin' ||
-      (decoded.roles && decoded.roles.includes('admin'))
-    );
+    let isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
     if (decoded.role !== 'guest' && decoded.role !== 'family' && !isUniversalAdmin) {
       if (decoded.isAdminPreview && req.params.slug && decoded.slug.toLowerCase().trim() === req.params.slug.toLowerCase().trim()) {
         isAdminPreview = true;
@@ -133,7 +125,7 @@ async function verifyGuestAuth(req, reply) {
       if (!event) {
         return reply.code(404).send({ error: 'Event not found' });
       }
-      if (!isAdminPreview && decoded.role === 'guest' && decoded.eventId && event.id !== decoded.eventId) {
+      if (!isAdminPreview && !isUniversalAdmin && decoded.role === 'guest' && decoded.eventId && Number(event.id) !== Number(decoded.eventId)) {
         return reply.code(403).send({ error: 'Token does not match this event' });
       }
       if (!event.active && !isAdminPreview) {
@@ -182,22 +174,17 @@ async function verifyGuestAuth(req, reply) {
       guestId = adminGuest.id;
     } else if (decoded.role === 'family' && event && decoded.email) {
       const email = (decoded.email || '').trim().toLowerCase();
-      let familyGuest = await prisma.guest.findFirst({
+      const familyGuest = await prisma.guest.findFirst({
         where: { eventId: event.id, email }
       });
       if (!familyGuest) {
-        const user = await prisma.circleUser.findUnique({ where: { email } });
-        familyGuest = await prisma.guest.create({
-          data: {
-            eventId: event.id,
-            email,
-            name: user ? user.name : (decoded.name || 'Family Guest'),
-            phoneNumber: user ? user.phoneNumber : null,
-            provider: user ? user.provider : 'circle',
-            providerId: user ? user.providerId : 'circle',
-            hasFullAccess: !event.fullCode && !event.partialCode
-          }
-        });
+        return reply.code(403).send({ error: 'Passcode required to join this gallery', code: 'EVENT_JOIN_REQUIRED' });
+      }
+      if (familyGuest.isBlocked) {
+        return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
+      }
+      if (familyGuest.status === 'LEFT') {
+        return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
       }
       guestId = familyGuest.id;
     }
@@ -209,14 +196,16 @@ async function verifyGuestAuth(req, reply) {
 
     if (!isAdminPreview && !isUniversalAdmin) {
       if (!dbGuest) {
-        return reply.code(403).send({ error: 'Access denied: Participant removed from gallery' });
+        return reply.code(403).send({ error: 'Passcode required to join this gallery', code: 'EVENT_JOIN_REQUIRED' });
+      }
+      if (event && Number(dbGuest.eventId) !== Number(event.id)) {
+        return reply.code(403).send({ error: 'Token does not match this event' });
       }
       if (dbGuest.isBlocked) {
         return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
       }
-      // Automatically reactivate guest ONLY if they were marked as 'LEFT'
       if (dbGuest.status === 'LEFT') {
-        await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${dbGuest.id} AND status = 'LEFT'`.catch(() => {});
+        return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
       }
     }
 
@@ -234,7 +223,7 @@ async function verifyGuestAuth(req, reply) {
     const resolvedUserId = decoded.userId || (dbGuest ? dbGuest.id : 0);
     const access = await resolveGalleryAccessContext({
       eventId: event ? event.id : decoded.eventId,
-      decoded: { ...decoded, isUniversalAdmin },
+      decoded,
       guest: dbGuest
     });
     isUniversalAdmin = access.isUniversalAdmin;

@@ -34,7 +34,7 @@ async function deletePhotosAssets(photos, slug, log) {
           }
         }));
 
-        await qdrant.deleteVectorsForPhoto(p.id);
+        await qdrant.deleteVectorsForPhoto(p.id, p.eventId);
 
         if (p.thumbnailUrl) {
           await deleteAsset(p.thumbnailUrl).catch(() => {});

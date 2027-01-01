@@ -1640,16 +1640,19 @@ module.exports = async function adminGalleryRoutes(fastify, opts) {
               if (Array.isArray(vector) && vector.length > 0) {
                 try {
                   const matchRes = await qdrant.searchVectors(eventId, vector, 250, 0.35);
-                  const matchedNewPhotos = (matchRes || []).filter(m => {
+                  const matchedNewPhotoIds = new Set();
+                  for (const m of (matchRes || [])) {
                     const pId = Number(m.photo_id || m.photoId || m.id);
-                    return numericPhotoIds.has(pId);
-                  });
-                  if (matchedNewPhotos.length > 0) {
+                    if (numericPhotoIds.has(pId)) {
+                      matchedNewPhotoIds.add(pId);
+                    }
+                  }
+                  if (matchedNewPhotoIds.size > 0) {
                     notifiedGuestEmails.add(g.email);
                     await pushService.notifyNewFaceMatches({
                       eventId,
                       email: g.email,
-                      count: matchedNewPhotos.length
+                      count: matchedNewPhotoIds.size
                     });
                   }
                 } catch (matchErr) {

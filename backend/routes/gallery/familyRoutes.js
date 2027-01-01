@@ -249,9 +249,7 @@ module.exports = async function familyRoutes(fastify, opts) {
 
       const guest = await prisma.guest.findUnique({ where: { id: guestId } });
       if (!guest) return reply.code(404).send({ error: 'Guest not found' });
-
-      // Automatically reset status from LEFT to ACTIVE when guest returns
-      await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${guest.id} AND status = 'LEFT'`.catch(() => {});
+      if (guest.isBlocked) return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
 
       let user = await prisma.circleUser.findUnique({
         where: { email }
@@ -348,7 +346,8 @@ module.exports = async function familyRoutes(fastify, opts) {
       if (cached && (now - cached.timestamp < 30000)) {
         const freshToken = fastify.jwt.sign({
           email: user.email,
-          role: 'family',
+          role: req.family?.isUniversalAdmin ? 'admin' : 'family',
+          isUniversalAdmin: Boolean(req.family?.isUniversalAdmin),
           name: user.name,
           userId: user.id,
           sid: req.family?.sid,
@@ -852,9 +851,6 @@ module.exports = async function familyRoutes(fastify, opts) {
         where: { id: req.guest.guestId }
       });
       if (!guest) return reply.code(404).send({ error: 'Guest not found' });
-
-      // Automatically reset status from LEFT to ACTIVE when guest re-enters
-      await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${guest.id} AND status = 'LEFT'`.catch(() => {});
 
       let user = await prisma.circleUser.findUnique({
         where: { email: guest.email }

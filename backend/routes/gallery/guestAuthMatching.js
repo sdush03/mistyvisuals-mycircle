@@ -103,11 +103,18 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
 
       const isUniversalAdmin = await checkIsUniversalAdmin({ circleUser: user, email: verifiedEmail });
       let isCodeValid = isUniversalAdmin;
+      let passcodeVerified = isUniversalAdmin;
 
-      if (!isUniversalAdmin && (dbPasscode || dbPartialPasscode)) {
+      if (guest && guest.isBlocked && !isUniversalAdmin) {
+        return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
+      }
+
+      const needsPasscode = !guest || guest.status === 'LEFT';
+
+      if (!isUniversalAdmin) {
         if (!code) {
-          if (!guest) {
-            return reply.code(400).send({ error: 'Passcode is required to access this gallery' });
+          if (needsPasscode) {
+            return reply.code(400).send({ error: 'Passcode is required to access this gallery', code: 'PASSCODE_REQUIRED' });
           }
         } else {
           const cleanCode = code.trim().toUpperCase();
@@ -116,8 +123,10 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
 
           if (cleanFull && cleanCode === cleanFull) {
             isCodeValid = true;
+            passcodeVerified = true;
           } else if (cleanPartial && cleanCode === cleanPartial) {
             isCodeValid = false;
+            passcodeVerified = true;
           } else {
             return reply.code(400).send({ error: 'Invalid passcode' });
           }
@@ -137,6 +146,15 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
             hasFullAccess: isCodeValid
           }
         });
+      } else if (guest.status === 'LEFT') {
+        if (!passcodeVerified) {
+          return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
+        }
+        guest = await prisma.guest.update({
+          where: { id: guest.id },
+          data: { hasFullAccess: isCodeValid }
+        });
+        await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${guest.id} AND status = 'LEFT'`;
       } else {
         if (isCodeValid && !guest.hasFullAccess) {
           guest = await prisma.guest.update({
@@ -144,8 +162,6 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
             data: { hasFullAccess: true }
           });
         }
-        // Reset LEFT → ACTIVE if guest re-joins (raw SQL bypasses stale Prisma client)
-        await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${guest.id} AND status = 'LEFT'`;
       }
 
       await ensureUserSelfieMigrated(fastify, user.id, verifiedEmail);
@@ -262,11 +278,18 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
 
       const isUniversalAdmin = await checkIsUniversalAdmin({ decoded, circleUser: user, email });
       let isCodeValid = isUniversalAdmin;
+      let passcodeVerified = isUniversalAdmin;
 
-      if (!isUniversalAdmin && (dbPasscode || dbPartialPasscode)) {
+      if (guest && guest.isBlocked && !isUniversalAdmin) {
+        return reply.code(403).send({ error: 'Access denied: Participant is blocked' });
+      }
+
+      const needsPasscode = !guest || guest.status === 'LEFT';
+
+      if (!isUniversalAdmin) {
         if (!code) {
-          if (!guest) {
-            return reply.code(400).send({ error: 'Passcode is required to access this gallery' });
+          if (needsPasscode) {
+            return reply.code(400).send({ error: 'Passcode is required to access this gallery', code: 'PASSCODE_REQUIRED' });
           }
         } else {
           const cleanCode = code.trim().toUpperCase();
@@ -275,8 +298,10 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
 
           if (cleanFull && cleanCode === cleanFull) {
             isCodeValid = true;
+            passcodeVerified = true;
           } else if (cleanPartial && cleanCode === cleanPartial) {
             isCodeValid = false;
+            passcodeVerified = true;
           } else {
             return reply.code(400).send({ error: 'Invalid passcode' });
           }
@@ -302,6 +327,15 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
             hasFullAccess: isCodeValid
           }
         });
+      } else if (guest.status === 'LEFT') {
+        if (!passcodeVerified) {
+          return reply.code(403).send({ error: 'Passcode required to rejoin this gallery', code: 'EVENT_JOIN_REQUIRED' });
+        }
+        guest = await prisma.guest.update({
+          where: { id: guest.id },
+          data: { hasFullAccess: isCodeValid }
+        });
+        await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${guest.id} AND status = 'LEFT'`;
       } else {
         if (isCodeValid && !guest.hasFullAccess) {
           guest = await prisma.guest.update({
@@ -309,8 +343,6 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
             data: { hasFullAccess: true }
           });
         }
-        // Reset LEFT → ACTIVE if guest re-joins (raw SQL bypasses stale Prisma client)
-        await prisma.$executeRaw`UPDATE guests SET status = 'ACTIVE', updated_at = NOW() WHERE id = ${guest.id} AND status = 'LEFT'`;
       }
 
       if (user) {
@@ -508,7 +540,8 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
       setImmediate(async () => {
         try {
           const matchRes = await qdrant.searchVectors(eventId, res.vector, 100, 0.35);
-          if (matchRes && matchRes.length > 0) {
+          const uniqueMatchCount = new Set((matchRes || []).map(m => Number(m.photo_id ?? m.photoId)).filter(Boolean)).size;
+          if (uniqueMatchCount > 0) {
             const guestEmail = req.guest.email || '';
             const emailVariants = [guestEmail, guestEmail.toLowerCase()].filter(Boolean);
             const pushTokens = await prisma.userPushToken.findMany({
@@ -516,7 +549,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
                 OR: [
                   { email: { in: emailVariants } },
                   ...(req.guest.id ? [{ guestId: req.guest.id }] : []),
-                  ...(userRecord?.id ? [{ userId: userRecord.id }] : []),
+                  ...(userId ? [{ userId }] : []),
                 ],
                 isActive: true,
               },
@@ -529,7 +562,7 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
               for (const pt of pushTokens) {
                 await pushService.notifyInstantFaceMatches({
                   token: pt.token,
-                  count: matchRes.length,
+                  count: uniqueMatchCount,
                   slug: req.params.slug,
                   coupleNames: couple
                 });
