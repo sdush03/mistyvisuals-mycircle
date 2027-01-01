@@ -25,7 +25,11 @@ class QdrantService {
     }
     if (qdrantUrl && QdrantClient) {
       try {
-        this.client = new QdrantClient({ url: qdrantUrl, timeout: 20000 });
+        const clientOpts = { url: qdrantUrl, timeout: 20000 };
+        if (process.env.QDRANT_API_KEY) {
+          clientOpts.apiKey = process.env.QDRANT_API_KEY;
+        }
+        this.client = new QdrantClient(clientOpts);
         this.isMock = false;
         console.log(`[Qdrant] Initialized with URL: ${qdrantUrl} (timeout: 20000ms)`);
       } catch (err) {
