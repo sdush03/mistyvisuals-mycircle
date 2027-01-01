@@ -86,12 +86,48 @@ module.exports = async function pushTokenRoutes(fastify, opts) {
     }
   });
 
+  function hasIdentity(auth) {
+    return Boolean(auth && (auth.userId || auth.guestId || auth.email));
+  }
+
+  function doesTokenBelongToAuth(record, auth) {
+    if (!record || !hasIdentity(auth)) return false;
+    if (auth.userId != null && record.userId != null && Number(auth.userId) === Number(record.userId)) {
+      return true;
+    }
+    if (auth.guestId != null && record.guestId != null && Number(auth.guestId) === Number(record.guestId)) {
+      return true;
+    }
+    if (
+      auth.email &&
+      record.email &&
+      String(auth.email).trim().toLowerCase() === String(record.email).trim().toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   // ── Deactivate / Unregister Push Token (Logout) ──
   fastify.delete('/api/user/push-token', async (req, reply) => {
+    const auth = tryExtractAuth(req);
+    if (!hasIdentity(auth)) {
+      return reply.code(401).send({ error: 'Authentication required' });
+    }
+
     const { token } = req.body || {};
-    if (!token) return reply.code(400).send({ error: 'Token is required' });
+    if (!token || typeof token !== 'string') {
+      return reply.code(400).send({ error: 'Token is required' });
+    }
 
     try {
+      const existing = await prisma.userPushToken.findUnique({ where: { token } });
+      if (!existing) {
+        return { status: 'success' };
+      }
+      if (!doesTokenBelongToAuth(existing, auth)) {
+        return reply.code(403).send({ error: 'Not authorized to deactivate this push token' });
+      }
       await prisma.userPushToken.updateMany({
         where: { token },
         data: { isActive: false, updatedAt: new Date() },
@@ -105,12 +141,24 @@ module.exports = async function pushTokenRoutes(fastify, opts) {
 
   // ── Update Notification Preferences Toggle ──
   fastify.patch('/api/user/push-preferences', async (req, reply) => {
+    const auth = tryExtractAuth(req);
+    if (!hasIdentity(auth)) {
+      return reply.code(401).send({ error: 'Authentication required' });
+    }
+
     const { token, isActive } = req.body || {};
-    if (!token || typeof isActive !== 'boolean') {
+    if (!token || typeof token !== 'string' || typeof isActive !== 'boolean') {
       return reply.code(400).send({ error: 'Token and isActive boolean are required' });
     }
 
     try {
+      const existing = await prisma.userPushToken.findUnique({ where: { token } });
+      if (!existing) {
+        return reply.code(404).send({ error: 'Push token not found' });
+      }
+      if (!doesTokenBelongToAuth(existing, auth)) {
+        return reply.code(403).send({ error: 'Not authorized to update preferences for this push token' });
+      }
       await prisma.userPushToken.updateMany({
         where: { token },
         data: { isActive, updatedAt: new Date() },

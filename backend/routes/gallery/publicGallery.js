@@ -15,6 +15,16 @@ const {
   resolveGalleryAccessContext,
 } = require('./galleryCommon');
 
+const { createRateLimiter, getClientIp } = require('../../utils/rateLimiter');
+
+const lookupCodeRateLimiter = createRateLimiter({
+  name: 'lookup-code',
+  timeWindowMs: 60 * 1000,
+  max: 15,
+  keyGenerator: (req) => getClientIp(req),
+  errorMessage: 'Too many invite code lookup attempts. Please try again in a minute.',
+});
+
 // Strict allowlist for Partial Access Cinema categories (deny by default).
 // Normalizes uppercase/lowercase, leading/trailing/repeated whitespace,
 // and straight vs. curly apostrophes.
@@ -175,6 +185,9 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
 
   // Resolve invite code to gallery event slug & access level
   fastify.get('/api/gallery/public/lookup-code/:code', async (req, reply) => {
+    await lookupCodeRateLimiter(req, reply);
+    if (reply.sent) return;
+
     const inputCode = req.params.code.trim().toUpperCase();
     if (inputCode.length !== 6) {
       return reply.code(400).send({ error: 'Invite code must be exactly 6 characters' });

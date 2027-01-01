@@ -24,31 +24,37 @@ module.exports = async function analyticsRoutes(fastify, opts) {
         return reply.code(404).send({ error: 'Gallery event not found' });
       }
 
+      // Resolve guest identity strictly from a verified JWT — NEVER trust body.user
+      // and NEVER create or elevate Guest records during analytics ingestion.
       let guest = null;
-      const userEmail = user?.email?.toLowerCase?.()?.trim?.();
+      let verifiedEmail = null;
+      const authHeader = req.headers.authorization;
+      let decoded = req.auth || null;
+      if (!decoded && authHeader && authHeader.startsWith('Bearer ')) {
+        try {
+          decoded = fastify.jwt.verify(authHeader.split(' ')[1]);
+        } catch (_) {}
+      }
 
-      if (userEmail) {
-        guest = await prisma.guest.findFirst({
-          where: {
-            eventId: event.id,
-            email: userEmail
-          }
+      if (decoded?.email) {
+        verifiedEmail = String(decoded.email).toLowerCase().trim();
+      }
+
+      if (decoded?.guestId) {
+        const gById = await prisma.guest.findFirst({
+          where: { id: Number(decoded.guestId), eventId: event.id }
         });
+        if (gById && !gById.isBlocked && gById.status !== 'LEFT') {
+          guest = gById;
+        }
+      }
 
-        if (!guest && user?.name) {
-          try {
-            guest = await prisma.guest.create({
-              data: {
-                eventId: event.id,
-                email: userEmail,
-                name: user.name,
-                phoneNumber: user.phone || null,
-                displayRole: user.displayRole || 'GUEST',
-                provider: 'app',
-                providerId: userEmail
-              }
-            });
-          } catch (e) {}
+      if (!guest && verifiedEmail) {
+        const gByEmail = await prisma.guest.findFirst({
+          where: { eventId: event.id, email: verifiedEmail }
+        });
+        if (gByEmail && !gByEmail.isBlocked && gByEmail.status !== 'LEFT') {
+          guest = gByEmail;
         }
       }
 
@@ -62,9 +68,9 @@ module.exports = async function analyticsRoutes(fastify, opts) {
         return {
           eventId: event.id,
           guestId: guest?.id || null,
-          guestEmail: userEmail || guest?.email || null,
-          guestName: user?.name || guest?.name || null,
-          guestPhone: user?.phone || guest?.phoneNumber || null,
+          guestEmail: guest?.email || null,
+          guestName: guest?.name || null,
+          guestPhone: guest?.phoneNumber || null,
           eventType: e.eventType || 'IMPRESSION',
           mediaId: e.mediaId ? String(e.mediaId) : null,
           mediaType: e.mediaType || 'PHOTO',

@@ -34,56 +34,62 @@ async function resolveUserContext(pool, req) {
   // from the route registration function, not per-request.
 
   const auth = req.auth || {};
-  let userId = auth.sub || auth.id || auth.userId || null;
-  let email = auth.email || req.query?.email || req.body?.email || null;
-  let eventSlug = req.query?.eventSlug || req.body?.eventSlug || null;
-  let eventId = req.query?.eventId || req.body?.eventId || auth.eventId || auth.event_id || null;
-  let displayRole = req.query?.displayRole || req.body?.displayRole || auth.displayRole || null;
+  const userId = auth.sub || auth.id || auth.userId || null;
+  let email = auth.email ? String(auth.email).trim().toLowerCase() : null;
+  const requestedEventSlug = req.query?.eventSlug || req.body?.eventSlug || null;
+  const requestedEventIdRaw = req.query?.eventId || req.body?.eventId || auth.eventId || auth.event_id || null;
+  let requestedEventId = requestedEventIdRaw && !isNaN(Number(requestedEventIdRaw)) ? Number(requestedEventIdRaw) : null;
 
-  // 1. If email is missing, lookup from circle_users by userId
+  // NEVER trust client-supplied email or displayRole for authorization.
+  // Identity comes strictly from verified req.auth (and DB lookup by userId).
   if (!email && userId) {
     try {
       const uRes = await pool.query(`SELECT email FROM circle_users WHERE id = $1 LIMIT 1`, [userId]);
       if (uRes.rows.length > 0 && uRes.rows[0].email) {
-        email = uRes.rows[0].email;
+        email = String(uRes.rows[0].email).trim().toLowerCase();
       }
     } catch (err) {}
   }
 
-  // 2. Resolve eventId from eventSlug if passed
-  if (!eventId && eventSlug) {
+  // Resolve requestedEventId from requestedEventSlug if passed (only used as a lookup hint)
+  if (!requestedEventId && requestedEventSlug) {
     try {
-      const evRes = await pool.query(`SELECT id FROM gallery_events WHERE slug = $1 LIMIT 1`, [eventSlug]);
+      const evRes = await pool.query(`SELECT id FROM gallery_events WHERE slug = $1 LIMIT 1`, [String(requestedEventSlug).trim().toLowerCase()]);
       if (evRes.rows.length > 0) {
-        eventId = evRes.rows[0].id;
+        requestedEventId = evRes.rows[0].id;
       }
     } catch (err) {}
   }
 
-  // 3. Lookup guest record in guests table (prioritize BRIDE or GROOM role)
+  // Derive actual active, unblocked event membership & couple role strictly from PostgreSQL
+  let verifiedEventId = null;
+  let displayRole = 'GUEST';
+  let isCouple = false;
+
   if (email) {
     try {
       let query;
       let params;
-      if (eventId) {
+      if (requestedEventId) {
         query = `SELECT event_id, display_role FROM guests 
-                 WHERE LOWER(email) = LOWER($1) AND event_id = $2 AND status != 'LEFT' 
-                 ORDER BY CASE WHEN display_role IN ('BRIDE', 'GROOM') THEN 1 ELSE 2 END, id DESC LIMIT 1`;
-        params = [email, eventId];
+                 WHERE LOWER(email) = LOWER($1) AND event_id = $2
+                   AND status != 'LEFT' AND COALESCE(is_blocked, false) = false
+                 ORDER BY CASE WHEN UPPER(display_role) IN ('BRIDE', 'GROOM') THEN 1 ELSE 2 END, id DESC LIMIT 1`;
+        params = [email, requestedEventId];
       } else {
         query = `SELECT event_id, display_role FROM guests 
-                 WHERE LOWER(email) = LOWER($1) AND status != 'LEFT' 
-                 ORDER BY CASE WHEN display_role IN ('BRIDE', 'GROOM') THEN 1 ELSE 2 END, id DESC LIMIT 1`;
+                 WHERE LOWER(email) = LOWER($1)
+                   AND status != 'LEFT' AND COALESCE(is_blocked, false) = false
+                 ORDER BY CASE WHEN UPPER(display_role) IN ('BRIDE', 'GROOM') THEN 1 ELSE 2 END, id DESC LIMIT 1`;
         params = [email];
       }
       const guestRes = await pool.query(query, params);
       if (guestRes.rows.length > 0) {
-        if (!eventId) eventId = guestRes.rows[0].event_id;
         const gRole = (guestRes.rows[0].display_role || '').toString().toUpperCase();
-        if (['BRIDE', 'GROOM'].includes(gRole)) {
+        if (gRole === 'BRIDE' || gRole === 'GROOM') {
+          verifiedEventId = guestRes.rows[0].event_id;
           displayRole = gRole;
-        } else if (!displayRole || ['GUEST', 'FAMILY'].includes(displayRole.toUpperCase())) {
-          displayRole = gRole || 'GUEST';
+          isCouple = true;
         }
       }
     } catch (err) {
@@ -91,26 +97,7 @@ async function resolveUserContext(pool, req) {
     }
   }
 
-  // 4. Fallback lookup from previously saved photos
-  if (!eventId && userId) {
-    try {
-      const saveRes = await pool.query(
-        `SELECT event_id, display_role FROM saved_photos WHERE user_id = $1 AND event_id IS NOT NULL ORDER BY id DESC LIMIT 1`,
-        [userId]
-      );
-      if (saveRes.rows.length > 0) {
-        eventId = saveRes.rows[0].event_id;
-        if (!displayRole || displayRole === 'GUEST') {
-          displayRole = saveRes.rows[0].display_role;
-        }
-      }
-    } catch (err) {}
-  }
-
-  const normalizedRole = (displayRole || '').toString().toUpperCase();
-  const isCouple = normalizedRole === 'BRIDE' || normalizedRole === 'GROOM';
-
-  return { userId, email, eventId, displayRole: isCouple ? normalizedRole : 'GUEST', isCouple };
+  return { userId, email, eventId: verifiedEventId, displayRole, isCouple };
 }
 
 /**
@@ -469,7 +456,7 @@ module.exports = async function savesRoutes(fastify, opts) {
             cu.email as saved_by_email
           FROM saved_photos sp
           LEFT JOIN circle_users cu ON sp.user_id = cu.id
-          WHERE sp.user_id = $1
+          WHERE sp.user_id = $1 AND sp.event_id IS NULL
           ORDER BY sp.created_at DESC
         `;
         params = [userId];
