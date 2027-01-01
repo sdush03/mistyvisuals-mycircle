@@ -7,6 +7,7 @@ const faceRecManager = require('../../utils/faceRecManager');
 const { uploadAssetWithRetry } = require('../../utils/r2');
 const { verifyAppleToken } = require('../../utils/appleAuth');
 const { createRateLimiter, getClientIp } = require('../../utils/rateLimiter');
+const { issueMediaTokenForReply } = require('../../utils/mediaToken');
 const {
   guestAnchors,
   checkUserSelfie,
@@ -205,8 +206,20 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         clientKind
       }, { expiresIn: '365d' });
 
+      const mediaAuth = issueMediaTokenForReply(reply, {
+        eventId: event.id,
+        eventSlug: slug,
+        guestId: guest.id,
+        userId: user.id,
+        role: access.isUniversalAdmin ? 'admin' : 'guest',
+        displayRole: access.displayRole,
+        hasFullAccess: access.hasFullAccess,
+        canViewPrivate: Boolean(access.isBrideOrGroom || access.isUniversalAdmin),
+      });
+
       return {
         token: sessionToken,
+        ...mediaAuth,
         guest: {
           id: guest.id,
           name: user.name || guest.name,
@@ -370,8 +383,20 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
         clientKind: decoded?.clientKind
       }, { expiresIn: '365d' });
 
+      const mediaAuth = issueMediaTokenForReply(reply, {
+        eventId: event.id,
+        eventSlug: slug,
+        guestId: guest.id,
+        userId: userId,
+        role: access.isUniversalAdmin ? 'admin' : 'guest',
+        displayRole: access.displayRole,
+        hasFullAccess: access.hasFullAccess,
+        canViewPrivate: Boolean(access.isBrideOrGroom || access.isUniversalAdmin),
+      });
+
       return {
         token: sessionToken,
+        ...mediaAuth,
         guest: {
           id: guest.id,
           name: userName || guest.name,
@@ -939,6 +964,76 @@ module.exports = async function guestAuthMatchingRoutes(fastify, opts) {
     } else {
       guestAnchors[guestKey].extraVectors.pop();
       return { status: 'rejected', message: 'Last search face vector discarded' };
+    }
+  });
+
+  // Mint or refresh a short-lived event-scoped media authorization token (max 300s)
+  fastify.post('/api/gallery/public/events/:slug/media-token', { preHandler: verifyGuestAuth }, async (req, reply) => {
+    try {
+      const slug = req.params.slug.toLowerCase().trim();
+      const event = req.event || await prisma.galleryEvent.findUnique({ where: { slug } });
+      if (!event || !event.active) {
+        return reply.code(404).send({ error: 'Event not found or inactive' });
+      }
+
+      const isUniversalAdmin = Boolean(req.guest?.isUniversalAdmin);
+      const isBrideOrGroom = Boolean(req.guest?.isBrideOrGroom);
+      const canViewPrivate = isUniversalAdmin || isBrideOrGroom;
+
+      let scopedPath = null;
+      const rawPath = req.body && typeof req.body === 'object' ? req.body.path : null;
+      if (rawPath != null) {
+        if (typeof rawPath !== 'string') {
+          return reply.code(400).send({ error: 'Invalid media path' });
+        }
+        let decodedPath;
+        try {
+          decodedPath = decodeURIComponent(rawPath);
+        } catch {
+          return reply.code(400).send({ error: 'Invalid media path encoding' });
+        }
+        // Reject double-encoded sequences (e.g. %252e%252e -> %2e%2e)
+        if (decodedPath.includes('%')) {
+          let redecoded = decodedPath;
+          try { redecoded = decodeURIComponent(decodedPath); } catch {}
+          if (redecoded !== decodedPath) {
+            return reply.code(400).send({ error: 'Invalid media path encoding' });
+          }
+        }
+        const cleaned = decodedPath.trim().replace(/^\/+/, '');
+        if (!cleaned || cleaned.includes('..') || cleaned.includes('\\') || cleaned.includes('\0')) {
+          return reply.code(400).send({ error: 'Invalid media path' });
+        }
+        const lower = cleaned.toLowerCase();
+        const allowedEventPrefix = `events/${slug}/`;
+        const allowedMoodboardPrefix = `moodboard/events/${event.id}/`;
+        if (!lower.startsWith(allowedEventPrefix) && !lower.startsWith(allowedMoodboardPrefix)) {
+          return reply.code(403).send({ error: 'Media path does not belong to this event' });
+        }
+        scopedPath = cleaned;
+      }
+
+      const mediaAuth = issueMediaTokenForReply(reply, {
+        eventId: event.id,
+        eventSlug: slug,
+        guestId: req.guest?.guestId ?? null,
+        userId: req.guest?.userId ?? null,
+        role: isUniversalAdmin ? 'admin' : 'guest',
+        displayRole: req.guest?.displayRole || (isUniversalAdmin ? 'ADMIN' : 'GUEST'),
+        hasFullAccess: Boolean(req.guest?.hasFullAccess || isUniversalAdmin),
+        canViewPrivate,
+        path: scopedPath,
+      });
+
+      return {
+        success: true,
+        ...mediaAuth,
+        eventSlug: slug,
+        canViewPrivate,
+      };
+    } catch (err) {
+      req.log.error(err);
+      return reply.code(500).send({ error: 'Failed to issue media token' });
     }
   });
 };

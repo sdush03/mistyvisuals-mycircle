@@ -6,6 +6,7 @@ const sharp = require('sharp');
 const { PHOTO_UPLOAD_DIR, getImageContentType } = require('./gallery/galleryCommon');
 const { isR2Enabled, getObjectStream } = require('../utils/r2');
 const { createRateLimiter, getClientIp } = require('../utils/rateLimiter');
+const { verifyMediaToken, MEDIA_COOKIE_NAME } = require('../utils/mediaToken');
 
 const ALLOWED_RESIZE_HOSTS = new Set(
   [
@@ -115,17 +116,34 @@ module.exports = async function galleryRoutes(fastify, opts) {
       }
 
       // Optional strict auth enforcement via ENFORCE_RESIZE_AUTH=true (enabled after signed-URL client rollout)
-      // Accepts either a valid HMAC-signed expiring token (?exp=&sig=) or a valid Bearer JWT.
+      // Accepts event-scoped media token (X-Media-Token header, mv_media cookie, or ?mt=),
+      // legacy HMAC-signed expiring token (?exp=&sig=), or valid Bearer JWT.
+      const mediaTokenHeader = req.headers['x-media-token'] || req.cookies?.[MEDIA_COOKIE_NAME] || req.query?.mt || null;
+      let targetPath = null;
+      try {
+        targetPath = imageUrl.startsWith('http://') || imageUrl.startsWith('https://')
+          ? decodeURIComponent(new URL(imageUrl).pathname.replace(/^\/+/, ''))
+          : decodeURIComponent(imageUrl.replace(/^\/?api\/photos\/file\//, '').replace(/^\/+/, ''));
+      } catch (_) {}
+
+      const mediaTokenCheck = mediaTokenHeader
+        ? (targetPath
+            ? verifyMediaToken(String(mediaTokenHeader), { path: targetPath })
+            : { valid: false, reason: 'invalid_path' })
+        : { valid: false };
+      if (process.env.ENFORCE_RESIZE_AUTH === 'true' && mediaTokenHeader && !targetPath) {
+        return reply.code(403).send({ error: 'Invalid or unresolvable media path' });
+      }
       const hasValidSig = verifySignedResizeToken(imageUrl, req.query.exp, req.query.sig);
       let hasValidJwt = false;
       const authHeader = req.headers.authorization;
-      if (!hasValidSig && authHeader && authHeader.startsWith('Bearer ')) {
+      if (!mediaTokenCheck.valid && !hasValidSig && authHeader && authHeader.startsWith('Bearer ')) {
         try {
           fastify.jwt.verify(authHeader.split(' ')[1]);
           hasValidJwt = true;
         } catch (_) {}
       }
-      if (process.env.ENFORCE_RESIZE_AUTH === 'true' && !hasValidSig && !hasValidJwt) {
+      if (process.env.ENFORCE_RESIZE_AUTH === 'true' && !mediaTokenCheck.valid && !hasValidSig && !hasValidJwt) {
         return reply.code(403).send({ error: 'Signed or authenticated image request required' });
       }
 

@@ -16,6 +16,7 @@ const {
 } = require('./galleryCommon');
 
 const { createRateLimiter, getClientIp } = require('../../utils/rateLimiter');
+const { issueMediaTokenForReply } = require('../../utils/mediaToken');
 
 const lookupCodeRateLimiter = createRateLimiter({
   name: 'lookup-code',
@@ -933,9 +934,32 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         tabCounts['MY PHOTOS'] = totalMatchedCount;
       }
 
+      let bundleMediaAuth = {};
+      if (dbGuest || isUniversalAdmin) {
+        try {
+          bundleMediaAuth = issueMediaTokenForReply(reply, {
+            eventId: event.id,
+            eventSlug: event.slug,
+            guestId: dbGuest?.id || null,
+            userId: circleUser?.id || decoded?.userId || null,
+            role: isUniversalAdmin ? 'admin' : 'guest',
+            displayRole: resolvedDisplayRole,
+            hasFullAccess,
+            canViewPrivate: Boolean(isBrideOrGroom || isUniversalAdmin),
+          });
+        } catch (mediaErr) {
+          req.log.warn({ err: mediaErr?.message, slug }, '[mediaToken] /bundle issuance failed');
+        }
+      }
+
+      if (bundleMediaAuth.mediaToken) {
+        reply.header('Cache-Control', 'private, no-store');
+      }
+
       return {
         success: true,
         token: sessionToken,
+        ...bundleMediaAuth,
         event,
         guest: dbGuest ? {
           id: dbGuest.id,
@@ -1004,6 +1028,9 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       let guestId = null;
       let hasFullAccess = !!isPreview;
       let isBrideOrGroom = false;
+      let isUniversalAdmin = false;
+      let mediaUserId = null;
+      let mediaDisplayRole = null;
       let refreshPayload = null; // Fix 3: populated on successful guest auth to silently rotate stale tokens
       const authHeader = req.headers.authorization;
       let isTokenValid = false;
@@ -1023,11 +1050,15 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
 
           isTokenValid = true;
 
-          let isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
+          isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
 
           if (isUniversalAdmin || (decoded.isAdminPreview && decoded.slug.toLowerCase().trim() === slug)) {
             hasFullAccess = true;
             isBrideOrGroom = isUniversalAdmin;
+            if (isUniversalAdmin) {
+              mediaUserId = decoded.userId || null;
+              mediaDisplayRole = 'ADMIN';
+            }
             const adminEmail = (decoded.email || 'admin@mistyvisuals.com').trim().toLowerCase();
             let adminGuest = await prisma.guest.findFirst({
               where: { eventId: event.id, email: adminEmail }
@@ -1085,6 +1116,8 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               isUniversalAdmin = access.isUniversalAdmin;
               hasFullAccess = access.hasFullAccess;
               isBrideOrGroom = access.isBrideOrGroom;
+              mediaUserId = decoded.userId || null;
+              mediaDisplayRole = access.displayRole;
               // Fix 3: Capture payload to silently re-mint a fresh token in the response header
               refreshPayload = {
                 guestId: dbGuest.id,
@@ -1124,6 +1157,8 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
             isUniversalAdmin = access.isUniversalAdmin;
             hasFullAccess = access.hasFullAccess;
             isBrideOrGroom = access.isBrideOrGroom;
+            mediaUserId = decoded.userId || null;
+            mediaDisplayRole = access.displayRole;
           } else {
             return reply.code(403).send({ error: 'Token does not match this event' });
           }
@@ -1343,9 +1378,32 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       const durationMs = Date.now() - tStart;
       req.log.info({ slug, tab: tabFilter, offset, limit, count: mappedPhotos.length, total, durationMs }, `[PERF ⏱️ /photos] ${durationMs}ms | tab: ${tabFilter || 'ALL'} | offset: ${offset} | returned ${mappedPhotos.length}/${total}`);
 
-      reply.header('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=300');
+      let photosMediaAuth = {};
+      if (guestId || isUniversalAdmin) {
+        try {
+          photosMediaAuth = issueMediaTokenForReply(reply, {
+            eventId: event.id,
+            eventSlug: event.slug,
+            guestId: guestId || null,
+            userId: mediaUserId ?? refreshPayload?.userId ?? null,
+            role: isUniversalAdmin ? 'admin' : 'guest',
+            displayRole: mediaDisplayRole || refreshPayload?.displayRole || (isUniversalAdmin ? 'ADMIN' : 'GUEST'),
+            hasFullAccess,
+            canViewPrivate: Boolean(isBrideOrGroom || isUniversalAdmin),
+          });
+        } catch (mediaErr) {
+          req.log.warn({ err: mediaErr?.message, slug }, '[mediaToken] /photos issuance failed');
+        }
+      }
+
+      if (photosMediaAuth.mediaToken) {
+        reply.header('Cache-Control', 'private, no-store');
+      } else {
+        reply.header('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=300');
+      }
       return {
         photos: mappedPhotos,
+        ...photosMediaAuth,
         total,
         hasMore: offset + photos.length < total
       };
@@ -1388,6 +1446,9 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
       let guestId = null;
       let hasFullAccess = !!isPreview;
       let isBrideOrGroom = false;
+      let isUniversalAdmin = false;
+      let mediaUserId = null;
+      let mediaDisplayRole = 'GUEST';
       const authHeader = req.headers.authorization;
       if (authHeader && authHeader.startsWith('Bearer ')) {
         try {
@@ -1400,11 +1461,13 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               return reply.code(401).send({ error: 'Session terminated (logged in on another device)', code: 'SESSION_TERMINATED' });
             }
           }
-          const isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
+          isUniversalAdmin = await checkIsUniversalAdmin({ decoded });
 
           if (isUniversalAdmin) {
             hasFullAccess = true;
             isBrideOrGroom = true;
+            mediaUserId = decoded.userId || null;
+            mediaDisplayRole = 'ADMIN';
           } else if (decoded.isAdminPreview && decoded.slug && decoded.slug.toLowerCase().trim() === slug) {
             hasFullAccess = true;
           } else if (decoded.role === 'guest') {
@@ -1428,8 +1491,11 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               decoded,
               guest: dbGuest
             });
+            isUniversalAdmin = access.isUniversalAdmin;
             hasFullAccess = access.hasFullAccess;
             isBrideOrGroom = access.isBrideOrGroom;
+            mediaUserId = decoded.userId || null;
+            mediaDisplayRole = access.displayRole;
           } else if (decoded.role === 'family' && decoded.email) {
             const email = decoded.email.trim().toLowerCase();
             const familyGuest = await prisma.guest.findFirst({
@@ -1450,8 +1516,11 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
               decoded,
               guest: familyGuest
             });
+            isUniversalAdmin = access.isUniversalAdmin;
             hasFullAccess = access.hasFullAccess;
             isBrideOrGroom = access.isBrideOrGroom;
+            mediaUserId = decoded.userId || null;
+            mediaDisplayRole = access.displayRole;
           } else {
             return reply.code(403).send({ error: 'Access denied' });
           }
@@ -1690,9 +1759,32 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
         }
       }
 
+      let filmstripMediaAuth = {};
+      if (guestId || isUniversalAdmin) {
+        try {
+          filmstripMediaAuth = issueMediaTokenForReply(reply, {
+            eventId: event.id,
+            eventSlug: event.slug,
+            guestId: guestId || null,
+            userId: mediaUserId,
+            role: isUniversalAdmin ? 'admin' : 'guest',
+            displayRole: mediaDisplayRole || (isUniversalAdmin ? 'ADMIN' : 'GUEST'),
+            hasFullAccess,
+            canViewPrivate: Boolean(isBrideOrGroom || isUniversalAdmin),
+          });
+        } catch (mediaErr) {
+          req.log.warn({ err: mediaErr?.message, slug }, '[mediaToken] /filmstrip issuance failed');
+        }
+      }
+
+      if (filmstripMediaAuth.mediaToken) {
+        reply.header('Cache-Control', 'private, no-store');
+      }
+
       return reply.send({
         total,
         step,
+        ...filmstripMediaAuth,
         tab: tabFilter,
         keyframes
       });
