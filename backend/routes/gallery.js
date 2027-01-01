@@ -1,10 +1,55 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { Readable } = require('stream');
 const sharp = require('sharp');
 const { PHOTO_UPLOAD_DIR, getImageContentType } = require('./gallery/galleryCommon');
 const { isR2Enabled, getObjectStream } = require('../utils/r2');
 const { createRateLimiter, getClientIp } = require('../utils/rateLimiter');
+
+const ALLOWED_RESIZE_HOSTS = new Set(
+  [
+    'gallery.mistyvisuals.com',
+    'mycircle.mistyvisuals.com',
+    'www.mistyvisuals.com',
+    'mistyvisuals.com',
+    ...(process.env.R2_PUBLIC_DOMAIN_URL
+      ? [process.env.R2_PUBLIC_DOMAIN_URL.replace(/^https?:\/\//, '').split('/')[0].toLowerCase()]
+      : []),
+    ...(process.env.NODE_ENV !== 'production' ? ['localhost', '127.0.0.1'] : []),
+  ].filter(Boolean)
+);
+
+function isAllowedImageUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
+    // Relative local keys are validated against PHOTO_UPLOAD_DIR below
+    return !rawUrl.includes('..');
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return ALLOWED_RESIZE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function verifySignedResizeToken(imageUrl, exp, sig) {
+  const secret = process.env.RESIZE_SIGNING_SECRET || process.env.JWT_SECRET;
+  if (!secret || !exp || !sig) return false;
+  const expNum = Number(exp);
+  if (!Number.isFinite(expNum) || expNum < Math.floor(Date.now() / 1000)) return false;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(`${imageUrl}|${expNum}`)
+    .digest('hex');
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  } catch {
+    return false;
+  }
+}
 
 const adminGalleryRoutes = require('./gallery/adminGallery');
 const publicGalleryRoutes = require('./gallery/publicGallery');
@@ -62,6 +107,26 @@ module.exports = async function galleryRoutes(fastify, opts) {
 
       if (!imageUrl || typeof imageUrl !== 'string') {
         return reply.code(400).send({ error: 'Missing url parameter' });
+      }
+
+      // Allowlist host/path validation to prevent arbitrary URL proxying / SSRF
+      if (!isAllowedImageUrl(imageUrl)) {
+        return reply.code(403).send({ error: 'Image host not allowed' });
+      }
+
+      // Optional strict auth enforcement via ENFORCE_RESIZE_AUTH=true (enabled after signed-URL client rollout)
+      // Accepts either a valid HMAC-signed expiring token (?exp=&sig=) or a valid Bearer JWT.
+      const hasValidSig = verifySignedResizeToken(imageUrl, req.query.exp, req.query.sig);
+      let hasValidJwt = false;
+      const authHeader = req.headers.authorization;
+      if (!hasValidSig && authHeader && authHeader.startsWith('Bearer ')) {
+        try {
+          fastify.jwt.verify(authHeader.split(' ')[1]);
+          hasValidJwt = true;
+        } catch (_) {}
+      }
+      if (process.env.ENFORCE_RESIZE_AUTH === 'true' && !hasValidSig && !hasValidJwt) {
+        return reply.code(403).send({ error: 'Signed or authenticated image request required' });
       }
 
       if (imageUrl.includes('banner.svg') || imageUrl.toLowerCase().split('?')[0].endsWith('.svg')) {
@@ -148,7 +213,13 @@ module.exports = async function galleryRoutes(fastify, opts) {
       fastify.log.info(`[PERF ⏱️ /api/gallery/resize] ${durationMs}ms | in: ${(inputBuffer.length / 1024).toFixed(0)}KB -> out: ${(outputBuffer.length / 1024).toFixed(0)}KB | concurrent active: ${activeResizeJobs} | key: ${key || imageUrl.slice(-30)}`);
 
       reply.type('image/jpeg');
-      reply.header('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+      // Avoid 1-year public immutable caching at the edge so revoked media expires promptly
+      reply.header(
+        'Cache-Control',
+        process.env.ENFORCE_RESIZE_AUTH === 'true'
+          ? 'private, max-age=300'
+          : 'private, max-age=3600'
+      );
       return reply.send(outputBuffer);
     } catch (err) {
       fastify.log.warn(`[Resize Error] Failed to resize ${imageUrl} (${Date.now() - tResizeStart}ms): ${err.message}`);

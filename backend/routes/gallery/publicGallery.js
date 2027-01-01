@@ -2097,9 +2097,14 @@ module.exports = async function publicGalleryRoutes(fastify, opts) {
 
   // Leave a celebration (WhatsApp-style status: LEFT update)
   fastify.post('/api/gallery/public/events/:slug/leave', async (req, reply) => {
-    const slug = req.params.slug.toLowerCase().trim();
+    const rawSlugOrId = String(req.params.slug || '').trim();
+    const slug = rawSlugOrId.toLowerCase();
     try {
-      const event = await prisma.galleryEvent.findUnique({ where: { slug } });
+      let event = await prisma.galleryEvent.findUnique({ where: { slug } });
+      // Support numeric event ID fallback (F07) for clients that omit slug
+      if (!event && /^\d+$/.test(rawSlugOrId)) {
+        event = await prisma.galleryEvent.findUnique({ where: { id: Number(rawSlugOrId) } });
+      }
       if (!event) {
         return reply.code(404).send({ error: 'Gallery not found' });
       }

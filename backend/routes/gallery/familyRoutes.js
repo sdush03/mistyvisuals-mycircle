@@ -340,10 +340,12 @@ module.exports = async function familyRoutes(fastify, opts) {
 
       // Return from short-lived in-memory cache if requested within 30 seconds
       // Include session ID in cacheKey to prevent cross-session token contamination
+      // Explicit refresh requests (?fresh=1) always bypass the cache so removals/blocks appear immediately.
+      const isFresh = req.query?.fresh === '1' || req.query?.fresh === 'true';
       const cacheKey = `user_${user.id}_sid_${req.family?.sid || 'default'}`;
       const cached = familyEventsCache.get(cacheKey);
       const now = Date.now();
-      if (cached && (now - cached.timestamp < 30000)) {
+      if (!isFresh && cached && (now - cached.timestamp < 30000)) {
         const freshToken = fastify.jwt.sign({
           email: user.email,
           role: req.family?.isUniversalAdmin ? 'admin' : 'family',
@@ -362,7 +364,7 @@ module.exports = async function familyRoutes(fastify, opts) {
       }
 
       // If an identical calculation for this user and session is already in-flight, await the same promise
-      if (inflightEventsRequests.has(cacheKey)) {
+      if (!isFresh && inflightEventsRequests.has(cacheKey)) {
         return await inflightEventsRequests.get(cacheKey);
       }
 
@@ -441,7 +443,7 @@ module.exports = async function familyRoutes(fastify, opts) {
       // Process all events in parallel instead of sequentially.
       // Each event needs: Qdrant matchedCount + 2 photo counts + role resolution + JWT.
       const eventPromises = guestProfiles
-        .filter(g => !leftIds.has(g.id) && g.status !== 'LEFT' && g.galleryEvent && g.galleryEvent.active && g.galleryEvent.slug !== 'system-directory')
+        .filter(g => !g.isBlocked && !leftIds.has(g.id) && g.status !== 'LEFT' && g.galleryEvent && g.galleryEvent.active && g.galleryEvent.slug !== 'system-directory')
         .map(async (g) => {
           const event = g.galleryEvent;
 
