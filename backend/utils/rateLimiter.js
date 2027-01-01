@@ -3,7 +3,23 @@
  * High-performance, zero-dependency protection against brute force, DoS, and bot abuse.
  */
 
+const net = require('net');
+
 const memoryStore = new Map();
+
+const TRUSTED_LOOPBACK_PROXIES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+function isTrustedProxyPeer(addr) {
+  if (!addr || typeof addr !== 'string') return false;
+  return TRUSTED_LOOPBACK_PROXIES.has(addr.trim());
+}
+
+function normalizeValidIp(candidate) {
+  if (!candidate || typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  if (!trimmed) return null;
+  return net.isIP(trimmed) ? trimmed : null;
+}
 
 // Cleanup expired records every 60 seconds to avoid memory accumulation
 const cleanupTimer = setInterval(() => {
@@ -17,11 +33,33 @@ const cleanupTimer = setInterval(() => {
 if (cleanupTimer.unref) cleanupTimer.unref();
 
 function getClientIp(req) {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded && typeof forwarded === 'string') {
-    return forwarded.split(',')[0].trim();
+  const socketIp = normalizeValidIp(req.raw?.socket?.remoteAddress);
+
+  // Only inspect forwarding headers when the direct TCP connection comes from our trusted local reverse proxy (nginx).
+  // Untrusted direct clients cannot spoof X-Forwarded-For or X-Real-IP.
+  if (isTrustedProxyPeer(socketIp)) {
+    // 1. Prefer X-Real-IP, which nginx overwrites unconditionally with $remote_addr.
+    const realIp = normalizeValidIp(
+      typeof req.headers?.['x-real-ip'] === 'string' ? req.headers['x-real-ip'] : null
+    );
+    if (realIp) return realIp;
+
+    // 2. Otherwise read the RIGHTMOST valid entry of X-Forwarded-For (appended by nginx),
+    //    never index [0] which is attacker-controlled when using $proxy_add_x_forwarded_for.
+    const forwarded = req.headers?.['x-forwarded-for'];
+    if (typeof forwarded === 'string') {
+      const parts = forwarded.split(',');
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const candidate = normalizeValidIp(parts[i]);
+        if (candidate) return candidate;
+      }
+    }
+
+    const fastifyIp = normalizeValidIp(req.ip);
+    if (fastifyIp) return fastifyIp;
   }
-  return req.raw?.socket?.remoteAddress || req.ip || '127.0.0.1';
+
+  return socketIp || normalizeValidIp(req.ip) || '127.0.0.1';
 }
 
 /**

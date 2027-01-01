@@ -1,6 +1,10 @@
 
 require('dotenv').config()
-const fastify = require('fastify')({ logger: true, bodyLimit: 52428800 }) // 50MB body limit
+const fastify = require('fastify')({
+  logger: true,
+  bodyLimit: 52428800, // 50MB body limit
+  trustProxy: ['127.0.0.1', '::1', '::ffff:127.0.0.1'],
+})
 const cors = require('@fastify/cors')
 const cookie = require('@fastify/cookie')
 const jwt = require('@fastify/jwt')
